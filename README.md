@@ -28,8 +28,8 @@ Release assets:
 * Reign of Chaos or The Frozen Throne, matching the game being hosted.
 * Network reachability from each player to the host.
 * Firewall, VPN, router, NAT, and ISP rules must allow the host's Warcraft III traffic.
-* The host's Warcraft LAN service is queried on UDP port 6112 by default.
-* The host's Warcraft III game connection must also be reachable over TCP.
+* The host's Warcraft LAN service is queried on UDP port 6112. This port is fixed.
+* The host's Warcraft III game connection must also be reachable over TCP, on the game port that the host announces.
 
 For remote players, the recommended approach is [ZeroTier](https://www.zerotier.com/). It has a free tier and can put the host and players into one virtual local network, which usually avoids manual router port forwarding. After everyone joins the same ZeroTier network, use the host's ZeroTier IP address in WC3LanGame.
 
@@ -53,11 +53,35 @@ If players use another VPN, use the host's VPN address. If players connect over 
 
 ## How It Works
 
-WC3LanGame queries the remote host's Warcraft LAN service, using UDP port 6112 by default. When it finds a game, it rewrites the LAN game announcement and broadcasts it on the player's local network.
+WC3LanGame queries the remote host's Warcraft LAN service on UDP port 6112. When it finds a game, it rewrites the LAN game announcement and broadcasts it on the player's local network.
 
-Warcraft III then sees the remote game in the Local Area Network list as if it were nearby. When a local Warcraft III client joins, WC3LanGame accepts that local TCP connection on a dynamic proxy port and forwards it to the remote host.
+Warcraft III then sees the remote game in the Local Area Network list as if it were nearby. When a local Warcraft III client joins, WC3LanGame accepts that local TCP connection on a dynamic proxy port and forwards it to the game port that the remote host announced.
 
 The bundled packet notes in [Warcraft III Game Packet Specs](docs/Warcraft%20III%20Game%20Packet%20Specs.md) document the LAN packets used by the proxy.
+
+## Hosting Bots (GHost++, Aura)
+
+WC3LanGame cannot find games hosted by bots such as GHost++ or Aura. These bots do not answer the LAN game search that WC3LanGame sends. Instead, each bot announces its lobby by sending the game information to UDP port 6112 every few seconds.
+
+Players do not need WC3LanGame for these games. When the bot's announcement reaches a player, Warcraft III shows the game in the Local Area Network list and connects to the bot directly, using the port from the announcement. This also works when several bots host games on different ports.
+
+To make the announcements reach remote players:
+
+* Put the bot host and all players into one ZeroTier network.
+* In the bot config (`ghost.cfg` or `aura.cfg`), set `udp_broadcasttarget` to the broadcast address of that network, then restart the bot. For example, for the ZeroTier network `10.147.17.0/24`:
+
+  ```ini
+  udp_broadcasttarget = 10.147.17.255
+  ```
+
+* Players start Warcraft III, open Local Area Network, and join the bot game.
+
+Notes:
+
+* Broadcast must be allowed in the ZeroTier network settings. It is allowed by default.
+* Each player's firewall must allow incoming UDP 6112 for Warcraft III. Windows often treats a ZeroTier network as public, so check the public profile too.
+* `udp_broadcasttarget` takes only one address. Players on the bot host's physical LAN stop seeing the games unless they also join the ZeroTier network.
+* To test without changing the config, use the `!sendlan <player ZeroTier IP>` bot command while the lobby is open.
 
 ## Player Counts
 
@@ -95,7 +119,7 @@ dotnet run --project src/App/App.csproj
 
 ### The Game Does Not Appear In Warcraft III
 
-Check that the host is actively hosting a LAN game, the selected game type/version match, and the host address is correct. For remote play, prefer the host's ZeroTier IP. Also check firewall/VPN/NAT access to UDP 6112 and the TCP game connection, then reconnect and review the logs.
+Check that the host is actively hosting a LAN game, the selected game type/version match, and the host address is correct. For remote play, prefer the host's ZeroTier IP. Also check firewall/VPN/NAT access to UDP 6112 and the TCP game connection, then reconnect and review the logs. If the game is hosted by a bot such as GHost++ or Aura, see [Hosting Bots](#hosting-bots-ghost-aura).
 
 ### Warcraft III Executable Is Not Found
 
