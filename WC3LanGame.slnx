@@ -4,4 +4,5 @@
   </Folder>
   <Project Path="src/App/App.csproj" />
   <Project Path="src/Core/Core.csproj" />
+  <Project Path="tests/Core.Tests/Core.Tests.csproj" />
 </Solution>
