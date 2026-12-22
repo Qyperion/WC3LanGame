@@ -10,23 +10,25 @@ Get the latest release from [GitHub Releases](https://github.com/Qyperion/WC3Lan
 
 Release assets:
 
-* `WC3LanGame.exe` is smaller and needs the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0) installed on Windows.
-* `WC3LanGame.NET.10.integrated.exe` is larger and includes .NET, so it is the easiest choice if you are not sure whether the runtime is installed.
+* `WC3LanGame.exe` is smaller and needs the [.NET 11 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/11.0) installed on Windows.
+* `WC3LanGame.NET.11.integrated.exe` is larger and includes .NET, so it is the easiest choice if you are not sure whether the runtime is installed.
 
 ## Features
 
 * LAN-over-internet proxying for Warcraft III classic games, with dynamic local ports and multiple local clients.
 * Local game announcements, usually shown as `Proxy Game`, with game/map details, players, clients, host, and latency.
-* Host scanner, Warcraft III executable/version detection, and Run WC3 / Stop WC3 actions.
-* Auto reconnect, tray controls and notifications, expandable logs, saved settings, and Light/Dark/System themes.
+* Network scanner that shows open games next to the host addresses, and automatic detection of the host's game version.
+* Run WC3 / Stop WC3 actions with automatic or manual choice of the Warcraft III executable.
+* A match in progress survives short network failures of the game search, and the app asks before it interrupts a match.
+* Auto reconnect, tray controls and notifications, log on screen and in a file, saved settings, and Light/Dark/System themes.
 * Supports Reign of Chaos, The Frozen Throne, and Warcraft III classic versions 1.21 to 1.29.
 
 ## Requirements
 
-* Windows 10, 11.
+* Windows 10, 11 (64-bit). .NET 11 needs a CPU with SSE4.2, which almost all CPUs since 2011 have.
 * Warcraft III classic version 1.21 to 1.29.
 * Reign of Chaos or The Frozen Throne, matching the game being hosted.
-* Network reachability from each player to the host.
+* Network reachability from each player to the host over IPv4. Warcraft III does not support IPv6.
 * Firewall, VPN, router, NAT, and ISP rules must allow the host's Warcraft III traffic.
 * The host's Warcraft LAN service is queried on UDP port 6112. This port is fixed.
 * The host's Warcraft III game connection must also be reachable over TCP, on the game port that the host announces.
@@ -47,7 +49,8 @@ If players use another VPN, use the host's VPN address. If players connect over 
 ### Player
 
 * Start WC3 Lan Game and select the hosted game type.
-* Enter the host address, preferably the host's ZeroTier IP, or use the scanner on a ping-friendly local/VPN network.
+* Enter the host address, preferably the host's ZeroTier IP, or press Scan and choose the game in the host list.
+* Leave the version on Auto, or choose the version of the host yourself.
 * Connect, start Warcraft III with Run WC3 or manually, then open Local Area Network.
 * Join the proxied game, usually shown as `Proxy Game`, and disconnect or use the tray menu when finished.
 
@@ -56,6 +59,8 @@ If players use another VPN, use the host's VPN address. If players connect over 
 WC3LanGame queries the remote host's Warcraft LAN service on UDP port 6112. When it finds a game, it rewrites the LAN game announcement and broadcasts it on the player's local network.
 
 Warcraft III then sees the remote game in the Local Area Network list as if it were nearby. When a local Warcraft III client joins, WC3LanGame accepts that local TCP connection on a dynamic proxy port and forwards it to the game port that the remote host announced.
+
+With the Auto version the app asks for every supported version until the host replies. Warcraft III lists only the games of its own version, so the log warns you when the version on your computer seems to differ from the host's.
 
 The bundled packet notes in [Warcraft III Game Packet Specs](docs/Warcraft%20III%20Game%20Packet%20Specs.md) document the LAN packets used by the proxy.
 
@@ -105,7 +110,7 @@ total slots - human slots + current human players
 
 ## Build From Source
 
-Build on Windows with the .NET 10 SDK installed. The app targets `net10.0-windows` and Windows Forms.
+Build on Windows with the .NET 11 SDK installed. The app targets `net11.0-windows` and Windows Forms.
 
 From the repository root:
 
@@ -115,27 +120,41 @@ dotnet build WC3LanGame.slnx --configuration Release --no-restore -p:SelfContain
 dotnet run --project src/App/App.csproj
 ```
 
+Run the tests:
+
+```powershell
+dotnet test --project tests/Core.Tests/Core.Tests.csproj
+```
+
 ## Troubleshooting
 
 ### The Game Does Not Appear In Warcraft III
 
-Check that the host is actively hosting a LAN game, the selected game type/version match, and the host address is correct. For remote play, prefer the host's ZeroTier IP. Also check firewall/VPN/NAT access to UDP 6112 and the TCP game connection, then reconnect and review the logs. If the game is hosted by a bot such as GHost++ or Aura, see [Hosting Bots](#hosting-bots-ghost-aura).
+Check that the host is actively hosting a LAN game, the selected game type matches, the version is set to Auto, and the host address is correct. For remote play, prefer the host's ZeroTier IP. Also check firewall/VPN/NAT access to UDP 6112 and the TCP game connection, then reconnect and review the logs. If the game is hosted by a bot such as GHost++ or Aura, see [Hosting Bots](#hosting-bots-ghost-aura).
 
-### Warcraft III Executable Is Not Found
+### The Game Appears, But Joining Fails
 
-Make sure Warcraft III classic is installed. If automatic detection fails, browse to the executable manually or start Warcraft III yourself.
+The host answers on UDP 6112, but does not accept the game connection over TCP. The log shows the address and the port that must be open on the host: allow it in the firewall, and forward it on the router if you play without a VPN.
+
+### Warcraft III Executable Is Not Found Or Is Wrong
+
+Make sure Warcraft III classic is installed. Press the `…` button next to Run WC3 to choose the executable, or start Warcraft III yourself.
 
 ### The Scanner Does Not Find A Host
 
-The scanner depends on ping replies. It may miss hosts that block ICMP, sit behind NAT, or are outside your local/VPN routes. Enter the host address manually in those cases.
+The scanner finds open lobbies and computers that reply to ping. In networks larger than 1024 addresses, which are common for VPNs, it finds only open lobbies, and only if the VPN supports broadcast. It cannot see hosts behind NAT or outside your local/VPN routes. Enter the host address manually in those cases.
 
 ### Game Information Disappears After The Game Starts
 
-This is expected. Warcraft III LAN lobby details can stop being advertised after the host starts the match.
+This is expected. The host stops advertising the lobby when the match starts. While you are playing, the app shows `In game` and keeps your connection.
 
 ### `Proxy Game` Still Shows As `Local Game`
 
-The rename is language sensitive. Some languages or patches may keep the original listing name while the proxy still works.
+The app renames only the English default name `Local Game`. Games with other names, for example from other language versions, keep their original name while the proxy still works.
+
+### Reporting A Problem
+
+Right-click the log and choose Open log file, or open `%LOCALAPPDATA%\WC3LanGame\log.txt`, and attach it to the issue. The file contains IP addresses, so remove them if you want to keep them private.
 
 ## Credits
 
