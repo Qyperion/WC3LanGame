@@ -20,6 +20,7 @@ internal sealed class FakeHost : IDisposable
     public TimeSpan ReplyDelay { get; init; }
     public volatile bool IsLobbyOpen = true;
     public volatile uint GameId = 1;
+    public volatile int LostRepliesCount;
     public volatile uint[] LastQueriedVersions = [];
 
     public FakeHost()
@@ -61,6 +62,12 @@ internal sealed class FakeHost : IDisposable
 
                 if (!IsLobbyOpen || version != (uint)Version || buffer[4] != 'P')
                     continue;
+
+                if (LostRepliesCount > 0)
+                {
+                    LostRepliesCount--;
+                    continue;
+                }
 
                 await Task.Delay(ReplyDelay);
                 await _udpSocket.SendToAsync(

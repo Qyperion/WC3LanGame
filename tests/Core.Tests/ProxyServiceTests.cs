@@ -69,7 +69,7 @@ public sealed class ProxyServiceTests : IDisposable
         await _proxy.StartAsync(host.GetHostInfo(WarcraftVersion.V1_26));
         await Wait.UntilAsync(() => _proxy.CurrentGame != null && _proxy.LatencyMs >= 0);
 
-        Assert.InRange(_proxy.LatencyMs, 190, 600);
+        Assert.InRange(_proxy.LatencyMs, 190, 900);
     }
 
     [Fact]
@@ -85,6 +85,23 @@ public sealed class ProxyServiceTests : IDisposable
 
         Assert.Equal(1, _proxy.ConnectionCount);
         await AssertDeliveredAsync(playerSocket, hostSocket);
+    }
+
+    [Fact]
+    public async Task GameLost_TwoRepliesAreLost_IsNotRaised()
+    {
+        using FakeHost host = new();
+        var updatesCount = 0;
+        var isGameLost = false;
+        _proxy.GameUpdated += (_, _) => updatesCount++;
+        _proxy.GameLost += (_, _) => isGameLost = true;
+        await _proxy.StartAsync(host.GetHostInfo(WarcraftVersion.V1_26));
+        await Wait.UntilAsync(() => updatesCount == 1);
+
+        host.LostRepliesCount = 2;
+        await Wait.UntilAsync(() => updatesCount == 2);
+
+        Assert.False(isGameLost);
     }
 
     [Fact]

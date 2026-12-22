@@ -18,7 +18,10 @@ internal sealed class Browser : IDisposable
     private const int MaxSendFailures = 5;
     private static readonly TimeSpan QueryInterval = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan ReceiveRetryDelay = TimeSpan.FromMilliseconds(100);
-    private static readonly TimeSpan GameLostTimeout = TimeSpan.FromSeconds(3);
+
+    // Long enough to lose two replies in a row and still receive the third one
+    private static readonly TimeSpan GameLostTimeout = TimeSpan.FromSeconds(3.5);
+
     private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(1);
     private static readonly IPEndPoint AnyEndPoint = new(IPAddress.Any, 0);
 

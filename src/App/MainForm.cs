@@ -524,21 +524,21 @@ public partial class MainForm : Form
             if (!IsDisposed)
                 ShowScannedHosts(hosts);
         }
-        catch (NetworkInformationException ex)
+        catch (Exception ex) when (ex is NetworkInformationException or SocketException)
         {
             _log.Log($"Unable to scan the network: {ex.Message}", LogLevel.Warning);
         }
         finally
         {
             _scanCts = null;
+
+            if (!IsDisposed)
+            {
+                scanningNetworkProgressBar.Visible = false;
+                scanningNetworkLabel.Visible = false;
+                UpdateScanButtonState();
+            }
         }
-
-        if (IsDisposed)
-            return;
-
-        scanningNetworkProgressBar.Visible = false;
-        scanningNetworkLabel.Visible = false;
-        UpdateScanButtonState();
     }
 
     private void ShowScannedHosts(IReadOnlyList<DiscoveredHost> hosts)

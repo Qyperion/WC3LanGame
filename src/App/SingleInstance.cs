@@ -44,7 +44,9 @@ internal sealed class SingleInstance : IDisposable
         }
         catch (UnauthorizedAccessException)
         {
-            // The running copy was started as administrator and cannot be reached
+            // The running copy was started as administrator, so it cannot be asked to show its window
+            MessageBox.Show("WC3 Lan Game is already running as administrator.", "WC3 Lan Game",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 
         return null;
