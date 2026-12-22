@@ -37,6 +37,7 @@
             runProxyButton = new Button();
             stopProxyButton = new Button();
             runWC3Button = new Button();
+            chooseWC3Button = new Button();
             hostAddressComboBox = new ComboBox();
             rescanButton = new Button();
             settingsPanel = new OverlayPanel();
@@ -91,19 +92,20 @@
             autoReconnectCheckBox.Size = new Size(175, 32);
             autoReconnectCheckBox.TabIndex = 11;
             autoReconnectCheckBox.Text = "Auto-reconnect";
-            toolTip.SetToolTip(autoReconnectCheckBox, "Automatically reconnect when the connection is lost");
+            toolTip.SetToolTip(autoReconnectCheckBox, "Keep looking for the game when the connection is lost");
             autoReconnectCheckBox.UseVisualStyleBackColor = false;
             // 
             // stopWC3Button
             // 
+            stopWC3Button.FlatStyle = FlatStyle.System;
             stopWC3Button.Font = new Font("Segoe UI", 12F);
             stopWC3Button.Location = new Point(286, 375);
             stopWC3Button.Margin = new Padding(4, 5, 4, 5);
             stopWC3Button.Name = "stopWC3Button";
             stopWC3Button.Size = new Size(129, 50);
-            stopWC3Button.TabIndex = 14;
+            stopWC3Button.TabIndex = 15;
             stopWC3Button.Text = "Stop WC3";
-            toolTip.SetToolTip(stopWC3Button, "Force-stop all running Warcraft III processes");
+            toolTip.SetToolTip(stopWC3Button, "Close Warcraft III");
             stopWC3Button.UseVisualStyleBackColor = true;
             stopWC3Button.Visible = false;
             stopWC3Button.Click += stopWC3Button_Click;
@@ -115,10 +117,11 @@
             scanningNetworkProgressBar.Name = "scanningNetworkProgressBar";
             scanningNetworkProgressBar.Size = new Size(221, 28);
             scanningNetworkProgressBar.TabIndex = 4;
-            toolTip.SetToolTip(scanningNetworkProgressBar, "Scanning local networks for active hosts");
+            toolTip.SetToolTip(scanningNetworkProgressBar, "Looking for games and active hosts in local networks");
             // 
             // runProxyButton
             // 
+            runProxyButton.FlatStyle = FlatStyle.System;
             runProxyButton.Font = new Font("Segoe UI", 16F);
             runProxyButton.Location = new Point(114, 253);
             runProxyButton.Margin = new Padding(4, 5, 4, 5);
@@ -132,13 +135,14 @@
             // 
             // stopProxyButton
             // 
+            stopProxyButton.FlatStyle = FlatStyle.System;
             stopProxyButton.Font = new Font("Segoe UI", 16F);
             stopProxyButton.Location = new Point(114, 253);
             stopProxyButton.Margin = new Padding(4, 5, 4, 5);
             stopProxyButton.Name = "stopProxyButton";
             stopProxyButton.Size = new Size(300, 63);
             stopProxyButton.TabIndex = 10;
-            stopProxyButton.Text = "Stop";
+            stopProxyButton.Text = "Disconnect";
             toolTip.SetToolTip(stopProxyButton, "Disconnect from host and stop game discovery");
             stopProxyButton.UseVisualStyleBackColor = true;
             stopProxyButton.Visible = false;
@@ -146,31 +150,47 @@
             // 
             // runWC3Button
             // 
+            runWC3Button.FlatStyle = FlatStyle.System;
             runWC3Button.Font = new Font("Segoe UI", 12F);
             runWC3Button.Location = new Point(286, 375);
             runWC3Button.Margin = new Padding(4, 5, 4, 5);
             runWC3Button.Name = "runWC3Button";
             runWC3Button.Size = new Size(129, 50);
-            runWC3Button.TabIndex = 13;
+            runWC3Button.TabIndex = 14;
             runWC3Button.Text = "Run WC3";
             toolTip.SetToolTip(runWC3Button, "Launch Warcraft III");
             runWC3Button.UseVisualStyleBackColor = true;
             runWC3Button.Click += runWC3Button_Click;
             // 
+            // chooseWC3Button
+            // 
+            chooseWC3Button.FlatStyle = FlatStyle.System;
+            chooseWC3Button.Font = new Font("Segoe UI", 12F);
+            chooseWC3Button.Location = new Point(243, 375);
+            chooseWC3Button.Margin = new Padding(4, 5, 4, 5);
+            chooseWC3Button.Name = "chooseWC3Button";
+            chooseWC3Button.Size = new Size(39, 50);
+            chooseWC3Button.TabIndex = 13;
+            chooseWC3Button.Text = "…";
+            toolTip.SetToolTip(chooseWC3Button, "Choose the Warcraft III executable");
+            chooseWC3Button.UseVisualStyleBackColor = true;
+            chooseWC3Button.Click += chooseWC3Button_Click;
+            // 
             // hostAddressComboBox
             // 
             hostAddressComboBox.Font = new Font("Segoe UI", 14F);
+            hostAddressComboBox.DropDownWidth = 640;
             hostAddressComboBox.FormattingEnabled = true;
             hostAddressComboBox.Location = new Point(114, 17);
             hostAddressComboBox.Margin = new Padding(4, 5, 4, 5);
             hostAddressComboBox.Name = "hostAddressComboBox";
             hostAddressComboBox.Size = new Size(233, 46);
             hostAddressComboBox.TabIndex = 1;
-            hostAddressComboBox.Text = "10.8.0.14";
-            toolTip.SetToolTip(hostAddressComboBox, "IP address or hostname of the game host");
+            toolTip.SetToolTip(hostAddressComboBox, "IPv4 address or hostname of the game host");
             // 
             // rescanButton
             // 
+            rescanButton.FlatStyle = FlatStyle.System;
             rescanButton.Font = new Font("Segoe UI", 9F);
             rescanButton.Location = new Point(355, 18);
             rescanButton.Margin = new Padding(4, 5, 4, 5);
@@ -178,7 +198,7 @@
             rescanButton.Size = new Size(59, 46);
             rescanButton.TabIndex = 2;
             rescanButton.Text = "Scan";
-            toolTip.SetToolTip(rescanButton, "Rescan local networks for active hosts");
+            toolTip.SetToolTip(rescanButton, "Look for games and active hosts in local networks");
             rescanButton.UseVisualStyleBackColor = true;
             rescanButton.Click += rescanButton_Click;
             // 
@@ -198,6 +218,7 @@
             settingsPanel.Controls.Add(stopProxyButton);
             settingsPanel.Controls.Add(autoReconnectCheckBox);
             settingsPanel.Controls.Add(wc3ProcessRunningStatusLabel);
+            settingsPanel.Controls.Add(chooseWC3Button);
             settingsPanel.Controls.Add(runWC3Button);
             settingsPanel.Controls.Add(stopWC3Button);
             settingsPanel.Location = new Point(11, 13);
@@ -322,7 +343,7 @@
             gameInfoTableLayoutPanel.BackColor = Color.Transparent;
             gameInfoTableLayoutPanel.ColumnCount = 2;
             gameInfoTableLayoutPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 143F));
-            gameInfoTableLayoutPanel.ColumnStyles.Add(new ColumnStyle());
+            gameInfoTableLayoutPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
             gameInfoTableLayoutPanel.Controls.Add(hostAddressTitleLabel, 0, 0);
             gameInfoTableLayoutPanel.Controls.Add(hostAddressValueLabel, 1, 0);
             gameInfoTableLayoutPanel.Controls.Add(gamePortTitleLabel, 0, 1);
@@ -370,16 +391,18 @@
             // 
             // hostAddressValueLabel
             // 
-            hostAddressValueLabel.AutoSize = true;
+            hostAddressValueLabel.AutoEllipsis = true;
             hostAddressValueLabel.BackColor = Color.Transparent;
+            hostAddressValueLabel.Dock = DockStyle.Fill;
             hostAddressValueLabel.Font = new Font("Segoe UI", 11F);
             hostAddressValueLabel.ForeColor = Color.White;
             hostAddressValueLabel.Location = new Point(147, 0);
             hostAddressValueLabel.Margin = new Padding(4, 0, 4, 0);
             hostAddressValueLabel.Name = "hostAddressValueLabel";
-            hostAddressValueLabel.Size = new Size(22, 30);
+            hostAddressValueLabel.Size = new Size(263, 48);
             hostAddressValueLabel.TabIndex = 1;
             hostAddressValueLabel.Text = "-";
+            hostAddressValueLabel.UseMnemonic = false;
             // 
             // gamePortTitleLabel
             // 
@@ -396,16 +419,18 @@
             // 
             // gamePortValueLabel
             // 
-            gamePortValueLabel.AutoSize = true;
+            gamePortValueLabel.AutoEllipsis = true;
             gamePortValueLabel.BackColor = Color.Transparent;
+            gamePortValueLabel.Dock = DockStyle.Fill;
             gamePortValueLabel.Font = new Font("Segoe UI", 11F);
             gamePortValueLabel.ForeColor = Color.White;
             gamePortValueLabel.Location = new Point(147, 48);
             gamePortValueLabel.Margin = new Padding(4, 0, 4, 0);
             gamePortValueLabel.Name = "gamePortValueLabel";
-            gamePortValueLabel.Size = new Size(22, 30);
+            gamePortValueLabel.Size = new Size(263, 48);
             gamePortValueLabel.TabIndex = 3;
             gamePortValueLabel.Text = "-";
+            gamePortValueLabel.UseMnemonic = false;
             // 
             // gameTypeTitleLabel
             // 
@@ -422,16 +447,18 @@
             // 
             // gameTypeValueLabel
             // 
-            gameTypeValueLabel.AutoSize = true;
+            gameTypeValueLabel.AutoEllipsis = true;
             gameTypeValueLabel.BackColor = Color.Transparent;
+            gameTypeValueLabel.Dock = DockStyle.Fill;
             gameTypeValueLabel.Font = new Font("Segoe UI", 11F);
             gameTypeValueLabel.ForeColor = Color.White;
             gameTypeValueLabel.Location = new Point(147, 96);
             gameTypeValueLabel.Margin = new Padding(4, 0, 4, 0);
             gameTypeValueLabel.Name = "gameTypeValueLabel";
-            gameTypeValueLabel.Size = new Size(22, 30);
+            gameTypeValueLabel.Size = new Size(263, 48);
             gameTypeValueLabel.TabIndex = 5;
             gameTypeValueLabel.Text = "-";
+            gameTypeValueLabel.UseMnemonic = false;
             // 
             // gameNameTitleLabel
             // 
@@ -448,16 +475,18 @@
             // 
             // gameNameValueLabel
             // 
-            gameNameValueLabel.AutoSize = true;
+            gameNameValueLabel.AutoEllipsis = true;
             gameNameValueLabel.BackColor = Color.Transparent;
+            gameNameValueLabel.Dock = DockStyle.Fill;
             gameNameValueLabel.Font = new Font("Segoe UI", 11F);
             gameNameValueLabel.ForeColor = Color.White;
             gameNameValueLabel.Location = new Point(147, 144);
             gameNameValueLabel.Margin = new Padding(4, 0, 4, 0);
             gameNameValueLabel.Name = "gameNameValueLabel";
-            gameNameValueLabel.Size = new Size(22, 30);
+            gameNameValueLabel.Size = new Size(263, 48);
             gameNameValueLabel.TabIndex = 7;
             gameNameValueLabel.Text = "-";
+            gameNameValueLabel.UseMnemonic = false;
             // 
             // mapNameTitleLabel
             // 
@@ -474,16 +503,18 @@
             // 
             // mapNameValueLabel
             // 
-            mapNameValueLabel.AutoSize = true;
+            mapNameValueLabel.AutoEllipsis = true;
             mapNameValueLabel.BackColor = Color.Transparent;
+            mapNameValueLabel.Dock = DockStyle.Fill;
             mapNameValueLabel.Font = new Font("Segoe UI", 11F);
             mapNameValueLabel.ForeColor = Color.White;
             mapNameValueLabel.Location = new Point(147, 192);
             mapNameValueLabel.Margin = new Padding(4, 0, 4, 0);
             mapNameValueLabel.Name = "mapNameValueLabel";
-            mapNameValueLabel.Size = new Size(22, 30);
+            mapNameValueLabel.Size = new Size(263, 48);
             mapNameValueLabel.TabIndex = 9;
             mapNameValueLabel.Text = "-";
+            mapNameValueLabel.UseMnemonic = false;
             // 
             // mapSizeTitleLabel
             // 
@@ -500,16 +531,18 @@
             // 
             // mapSizeValueLabel
             // 
-            mapSizeValueLabel.AutoSize = true;
+            mapSizeValueLabel.AutoEllipsis = true;
             mapSizeValueLabel.BackColor = Color.Transparent;
+            mapSizeValueLabel.Dock = DockStyle.Fill;
             mapSizeValueLabel.Font = new Font("Segoe UI", 11F);
             mapSizeValueLabel.ForeColor = Color.White;
             mapSizeValueLabel.Location = new Point(147, 240);
             mapSizeValueLabel.Margin = new Padding(4, 0, 4, 0);
             mapSizeValueLabel.Name = "mapSizeValueLabel";
-            mapSizeValueLabel.Size = new Size(22, 30);
+            mapSizeValueLabel.Size = new Size(263, 48);
             mapSizeValueLabel.TabIndex = 11;
             mapSizeValueLabel.Text = "-";
+            mapSizeValueLabel.UseMnemonic = false;
             // 
             // playersCountTitleLabel
             // 
@@ -526,16 +559,18 @@
             // 
             // playersCountValueLabel
             // 
-            playersCountValueLabel.AutoSize = true;
+            playersCountValueLabel.AutoEllipsis = true;
             playersCountValueLabel.BackColor = Color.Transparent;
+            playersCountValueLabel.Dock = DockStyle.Fill;
             playersCountValueLabel.Font = new Font("Segoe UI", 11F);
             playersCountValueLabel.ForeColor = Color.White;
             playersCountValueLabel.Location = new Point(147, 288);
             playersCountValueLabel.Margin = new Padding(4, 0, 4, 0);
             playersCountValueLabel.Name = "playersCountValueLabel";
-            playersCountValueLabel.Size = new Size(22, 30);
+            playersCountValueLabel.Size = new Size(263, 48);
             playersCountValueLabel.TabIndex = 13;
             playersCountValueLabel.Text = "-";
+            playersCountValueLabel.UseMnemonic = false;
             // 
             // clientCountTitleLabel
             // 
@@ -552,16 +587,18 @@
             // 
             // clientCountValueLabel
             // 
-            clientCountValueLabel.AutoSize = true;
+            clientCountValueLabel.AutoEllipsis = true;
             clientCountValueLabel.BackColor = Color.Transparent;
+            clientCountValueLabel.Dock = DockStyle.Fill;
             clientCountValueLabel.Font = new Font("Segoe UI", 11F);
             clientCountValueLabel.ForeColor = Color.White;
             clientCountValueLabel.Location = new Point(147, 336);
             clientCountValueLabel.Margin = new Padding(4, 0, 4, 0);
             clientCountValueLabel.Name = "clientCountValueLabel";
-            clientCountValueLabel.Size = new Size(22, 30);
+            clientCountValueLabel.Size = new Size(263, 48);
             clientCountValueLabel.TabIndex = 15;
             clientCountValueLabel.Text = "-";
+            clientCountValueLabel.UseMnemonic = false;
             // 
             // logPanel
             // 
@@ -671,6 +708,7 @@
         private CheckBox autoReconnectCheckBox;
         private Label wc3ProcessRunningStatusLabel;
         private Button runWC3Button;
+        private Button chooseWC3Button;
         private Button stopWC3Button;
         private Label connectionStatusLabel;
         private TableLayoutPanel gameInfoTableLayoutPanel;

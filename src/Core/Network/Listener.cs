@@ -5,86 +5,53 @@ namespace WC3LanGame.Core.Network;
 
 internal sealed class Listener : IDisposable
 {
-    public IPEndPoint LocalEndPoint => (IPEndPoint)_listenSocket.LocalEndPoint;
+    private static readonly TimeSpan AcceptRetryDelay = TimeSpan.FromMilliseconds(50);
 
-    public event EventHandler Faulted;
-
-    private Socket _listenSocket;
+    private readonly Socket _socket = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
     private readonly Action<Socket> _connectionHandler;
-    private readonly IPAddress _address;
     private readonly CancellationToken _cancellationToken;
 
-    private Task _acceptTask;
-    private int _port;
-    private bool _disposed;
+    public int Port => ((IPEndPoint)_socket.LocalEndPoint).Port;
 
-    private Listener(IPAddress address, int port, Action<Socket> connectionHandler, CancellationToken cancellationToken)
+    public Listener(Action<Socket> connectionHandler, CancellationToken cancellationToken)
     {
-        _address = address;
-        _port = port;
         _connectionHandler = connectionHandler;
         _cancellationToken = cancellationToken;
     }
 
-    public Listener(Action<Socket> connectionHandler, CancellationToken cancellationToken = default)
-        : this(IPAddress.Any, 0, connectionHandler, cancellationToken)
-    {
-    }
-
     public void Run()
     {
-        var endPoint = new IPEndPoint(_address, _port);
+        _socket.Bind(new IPEndPoint(IPAddress.Any, 0));
+        _socket.Listen(20);
 
-        _listenSocket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.IP);
-        _listenSocket.Bind(endPoint);
-
-        _port = LocalEndPoint.Port;
-        _listenSocket.Listen(20);
-
-        _acceptTask = AcceptLoopAsync();
-        _acceptTask.ContinueWith(
-            static (_, state) => ((Listener)state).Faulted?.Invoke(state, EventArgs.Empty),
-            this,
-            TaskContinuationOptions.OnlyOnFaulted);
-    }
-
-    private async Task AcceptLoopAsync()
-    {
-        var faulted = false;
-        while (!_cancellationToken.IsCancellationRequested)
-        {
-            try
-            {
-                var client = await _listenSocket.AcceptAsync(_cancellationToken);
-                _connectionHandler(client);
-            }
-            catch (OperationCanceledException)
-            {
-                break;
-            }
-            catch (ObjectDisposedException)
-            {
-                faulted = true;
-                break;
-            }
-            catch (SocketException)
-            {
-                // Socket error during accept — stop listening
-                faulted = true;
-                break;
-            }
-        }
-
-        if (faulted)
-            Faulted?.Invoke(this, EventArgs.Empty);
+        Task.Run(AcceptLoopAsync, CancellationToken.None);
     }
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        try { _listenSocket?.Close(); } catch (ObjectDisposedException) { }
-        _listenSocket = null;
-        try { _acceptTask?.Wait(TimeSpan.FromSeconds(2)); } catch { }
+        _socket.Dispose();
+    }
+
+    private async Task AcceptLoopAsync()
+    {
+        try
+        {
+            while (true)
+            {
+                try
+                {
+                    _connectionHandler(await _socket.AcceptAsync(_cancellationToken));
+                }
+                catch (SocketException)
+                {
+                    // The client gave up before it was accepted, others can still connect
+                    await Task.Delay(AcceptRetryDelay, _cancellationToken);
+                }
+            }
+        }
+        catch (Exception e) when (e is OperationCanceledException or ObjectDisposedException)
+        {
+            // The listener is stopping
+        }
     }
 }

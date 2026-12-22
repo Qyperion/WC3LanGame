@@ -3,105 +3,82 @@ using System.Net.Sockets;
 
 namespace WC3LanGame.Core.Network;
 
+/// <summary>
+/// Relays one game connection between a local Warcraft III client and the host.
+/// </summary>
 internal sealed class TcpProxy : IDisposable
 {
-    private readonly Socket _serverSocket = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+    private const int BufferSize = 8192;
+    private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan DrainTimeout = TimeSpan.FromMilliseconds(500);
 
+    private readonly Socket _hostSocket = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
     private readonly Socket _clientSocket;
-    private readonly EndPoint _serverEndPoint;
-    private readonly CancellationToken _cancellationToken;
-    private readonly List<Socket> _selectList = new(2);
+    private readonly IPEndPoint _hostEndPoint;
 
-    private Thread _listenSocketsThread;
-    private bool _disposed;
-
-    public event EventHandler ProxyDisconnected;
-
-    public TcpProxy(Socket clientSocket, EndPoint serverEndPoint, CancellationToken cancellationToken = default)
+    public TcpProxy(Socket clientSocket, IPEndPoint hostEndPoint)
     {
         _clientSocket = clientSocket;
-        _serverEndPoint = serverEndPoint;
-        _cancellationToken = cancellationToken;
+        _hostEndPoint = hostEndPoint;
     }
 
-    public void Run()
+    /// <exception cref="SocketException">The host cannot be reached.</exception>
+    public async Task ConnectAsync(CancellationToken cancellationToken)
     {
-        _serverSocket.Connect(_serverEndPoint);
+        // The game sends small packets and waits for them, so do not let TCP hold them back
+        _clientSocket.NoDelay = true;
+        _hostSocket.NoDelay = true;
 
-        _listenSocketsThread = new Thread(ListenSockets);
-        _listenSocketsThread.Start();
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(ConnectTimeout);
+
+        try
+        {
+            await _hostSocket.ConnectAsync(_hostEndPoint, timeout.Token);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new SocketException((int)SocketError.TimedOut);
+        }
+    }
+
+    /// <summary>Completes when either side has closed the connection.</summary>
+    public async Task RelayAsync(CancellationToken cancellationToken)
+    {
+        var clientToHost = PumpAsync(_clientSocket, _hostSocket, cancellationToken);
+        var hostToClient = PumpAsync(_hostSocket, _clientSocket, cancellationToken);
+
+        await Task.WhenAny(clientToHost, hostToClient);
+
+        // Let the other side finish what it was sending
+        await Task.WhenAny(Task.WhenAll(clientToHost, hostToClient), Task.Delay(DrainTimeout, cancellationToken));
     }
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        try { _serverSocket.Close(); } catch (ObjectDisposedException) { }
-        try { _clientSocket.Close(); } catch (ObjectDisposedException) { }
-        _listenSocketsThread?.Join(TimeSpan.FromSeconds(2));
+        _hostSocket.Dispose();
+        _clientSocket.Dispose();
     }
 
-    private void ListenSockets()
+    private static async Task PumpAsync(Socket source, Socket destination, CancellationToken cancellationToken)
     {
-        var buffer = new byte[2048];
+        var buffer = new byte[BufferSize];
 
-        while (!_cancellationToken.IsCancellationRequested)
+        try
         {
-            _selectList.Clear();
-            _selectList.Add(_clientSocket);
-            _selectList.Add(_serverSocket);
-            Socket.Select(_selectList, null, null, 1000000);
-
-            foreach (var socket in _selectList)
+            int received;
+            while ((received = await source.ReceiveAsync(buffer, cancellationToken)) > 0)
             {
-                int bufferLength;
-                try
-                {
-                    bufferLength = socket.Receive(buffer);
-                }
-                catch (SocketException)
-                {
-                    if (!_disposed) ProxyDisconnected?.Invoke(this, EventArgs.Empty);
-                    return;
-                }
-                catch (ObjectDisposedException)
-                {
-                    return;
-                }
-
-                if (bufferLength == 0)
-                {
-                    if (!_disposed) ProxyDisconnected?.Invoke(this, EventArgs.Empty);
-                    return;
-                }
-
-                var destinationSocket = socket == _serverSocket ? _clientSocket : _serverSocket;
-                try
-                {
-                    SendAll(destinationSocket, buffer, bufferLength);
-                }
-                catch (SocketException)
-                {
-                    if (!_disposed) ProxyDisconnected?.Invoke(this, EventArgs.Empty);
-                    return;
-                }
-                catch (ObjectDisposedException)
-                {
-                    return;
-                }
+                var sent = 0;
+                while (sent < received)
+                    sent += await destination.SendAsync(buffer.AsMemory(sent, received - sent), cancellationToken);
             }
-        }
-    }
 
-    private static void SendAll(Socket socket, byte[] buffer, int length)
-    {
-        var sent = 0;
-        while (sent < length)
+            destination.Shutdown(SocketShutdown.Send);
+        }
+        catch (Exception e) when (e is SocketException or ObjectDisposedException or OperationCanceledException)
         {
-            var n = socket.Send(buffer, sent, length - sent, SocketFlags.None);
-            if (n == 0)
-                throw new SocketException((int)SocketError.ConnectionReset);
-            sent += n;
+            // The connection is broken or the proxy is stopping
         }
     }
 }

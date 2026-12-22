@@ -5,6 +5,7 @@ internal enum LogLevel { Info, Success, Warning, Error }
 internal sealed class LogManager
 {
     private const int MaxLogLines = 500;
+    private const int RemovedLinesCount = 100;
 
     private readonly RichTextBox _richTextBox;
     private readonly ToolStripStatusLabel _statusLabel;
@@ -17,34 +18,15 @@ internal sealed class LogManager
 
     public void Log(string message, LogLevel level = LogLevel.Info)
     {
+        FileLog.Write(message);
+
         if (_richTextBox.IsDisposed)
             return;
-
-        var timestamp = DateTime.Now.ToString("HH:mm:ss");
-        var line = $"[{timestamp}] {message}{Environment.NewLine}";
-
-        if (_richTextBox.InvokeRequired)
-        {
-            _richTextBox.BeginInvoke(() => AppendLog(line, message, level));
-            return;
-        }
-
-        AppendLog(line, message, level);
-    }
-
-    private void AppendLog(string line, string statusText, LogLevel level)
-    {
-        if (_richTextBox.IsDisposed)
-            return;
-
-        var palette = ThemePalette.Current;
 
         if (_richTextBox.Lines.Length > MaxLogLines)
-        {
-            _richTextBox.SelectAll();
-            _richTextBox.SelectedText = "";
-        }
+            RemoveOldestLines();
 
+        var palette = ThemePalette.Current;
         var color = level switch
         {
             LogLevel.Success => palette.LogSuccess,
@@ -56,9 +38,18 @@ internal sealed class LogManager
         _richTextBox.SelectionStart = _richTextBox.TextLength;
         _richTextBox.SelectionLength = 0;
         _richTextBox.SelectionColor = color;
-        _richTextBox.AppendText(line);
+        _richTextBox.AppendText($"[{DateTime.Now:HH:mm:ss}] {message}{Environment.NewLine}");
         _richTextBox.ScrollToCaret();
 
-        _statusLabel.Text = statusText;
+        _statusLabel.Text = message.Replace("&", "&&"); // a single ampersand marks a keyboard shortcut
+    }
+
+    private void RemoveOldestLines()
+    {
+        // A read-only text box ignores changes of the selected text
+        _richTextBox.ReadOnly = false;
+        _richTextBox.Select(0, _richTextBox.Lines.Take(RemovedLinesCount).Sum(line => line.Length + 1));
+        _richTextBox.SelectedText = "";
+        _richTextBox.ReadOnly = true;
     }
 }

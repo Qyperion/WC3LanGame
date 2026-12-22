@@ -13,6 +13,7 @@ internal static class Program
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
         Application.ThreadException += (_, e) =>
         {
+            FileLog.Write($"Unexpected error: {e.Exception}");
             MessageBox.Show(
                 $"An unexpected error occurred:\n{e.Exception.Message}\n\n{e.Exception.StackTrace}",
                 "WC3 Lan Game — Error",
@@ -23,6 +24,7 @@ internal static class Program
         {
             if (e.ExceptionObject is Exception ex)
             {
+                FileLog.Write($"Fatal error: {ex}");
                 MessageBox.Show(
                     $"A fatal error occurred:\n{ex.Message}\n\n{ex.StackTrace}",
                     "WC3 Lan Game — Fatal Error",
@@ -31,11 +33,18 @@ internal static class Program
             }
         };
 
+        using var instance = SingleInstance.TryCreate();
+        if (instance == null)
+            return;
+
         // To customize application configuration such as set high DPI settings or default font,
         // see https://aka.ms/applicationconfiguration.
         ApplicationConfiguration.Initialize();
         var settings = AppSettings.Load();
         ThemePalette.ApplyColorMode(settings.ThemeMode);
-        Application.Run(new MainForm(settings));
+
+        MainForm form = new(settings);
+        instance.ActivationRequested += (_, _) => form.RunOnUiThread(form.RestoreWindow);
+        Application.Run(form);
     }
 }

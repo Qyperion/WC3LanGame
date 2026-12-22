@@ -30,6 +30,9 @@ public static class WarcraftExecutable
         "war3",
     ];
 
+    private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan StopPollInterval = TimeSpan.FromMilliseconds(250);
+
     public static string ResolveExecutablePath(string preferredPath = null, WarcraftType? warcraftType = null)
     {
         var resolved = NormalizeExecutablePath(preferredPath);
@@ -57,12 +60,13 @@ public static class WarcraftExecutable
 
         try
         {
-            ProcessStartInfo startInfo = new(executablePath);
+            // Shell execution lets Windows ask for permission when the game is set to run as administrator
+            ProcessStartInfo startInfo = new(executablePath) { UseShellExecute = true };
             var workingDirectory = Path.GetDirectoryName(executablePath);
             if (!string.IsNullOrWhiteSpace(workingDirectory))
                 startInfo.WorkingDirectory = workingDirectory;
 
-            Process.Start(startInfo);
+            using var process = Process.Start(startInfo);
             return "Warcraft III process started!";
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or FileNotFoundException)
@@ -102,23 +106,40 @@ public static class WarcraftExecutable
         }
     }
 
-    public static string StopWC3ProcessRunning(string preferredPath = null)
+    /// <summary>
+    /// Asks every running Warcraft III to close and waits until they are gone.
+    /// </summary>
+    public static async Task<(bool IsStopped, string Message)> StopWC3Async(string preferredPath = null)
     {
         var processes = FindWarcraftProcesses(preferredPath);
-        try
-        {
-            var wc3Process = processes.FirstOrDefault();
-            if (wc3Process == null)
-                return "WC3 isn't running.";
+        if (processes.Count == 0)
+            return (true, "WC3 isn't running.");
 
-            wc3Process.CloseMainWindow();
-            return "WC3 process was stopped.";
-        }
-        finally
+        foreach (var process in processes)
         {
-            foreach (var process in processes)
-                process.Dispose();
+            using (process)
+            {
+                try
+                {
+                    process.CloseMainWindow();
+                }
+                catch (Exception e) when (e is Win32Exception or InvalidOperationException)
+                {
+                    // Already closed or not accessible, the check below tells which
+                }
+            }
         }
+
+        var startTimestamp = Stopwatch.GetTimestamp();
+        while (IsWC3ProcessRunning(preferredPath))
+        {
+            if (Stopwatch.GetElapsedTime(startTimestamp) > StopTimeout)
+                return (false, "WC3 is still running. Close it from the game.");
+
+            await Task.Delay(StopPollInterval);
+        }
+
+        return (true, "WC3 process was stopped.");
     }
 
     private static string[] GetRegistryValueNames(WarcraftType? warcraftType) => warcraftType switch

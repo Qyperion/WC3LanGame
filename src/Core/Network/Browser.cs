@@ -1,264 +1,218 @@
 ﻿using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
-using System.Timers;
 
 using WC3LanGame.Core.Warcraft3;
 using WC3LanGame.Core.Warcraft3.Types;
 
-using Timer = System.Timers.Timer;
-
 namespace WC3LanGame.Core.Network;
 
+/// <summary>
+/// Queries the host for a LAN game and announces the found game on the local network.
+/// All state changes and events happen on one background loop.
+/// </summary>
 internal sealed class Browser : IDisposable
 {
-    private const ushort DefaultWarcraftPort = 6112;
-    private const int GameNameOffset = 0x14;
-    private static readonly byte[] ProxyNameBytes = "Proxy"u8.ToArray();
+    public const ushort WarcraftPort = 6112;
 
-    private Socket _browseSocket;
-    private readonly byte[] _browsePacket;
-    private readonly Lock _socketLock = new();
+    private const int MaxSendFailures = 5;
+    private static readonly TimeSpan QueryInterval = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan ReceiveRetryDelay = TimeSpan.FromMilliseconds(100);
+    private static readonly TimeSpan GameLostTimeout = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(1);
+    private static readonly IPEndPoint AnyEndPoint = new(IPAddress.Any, 0);
 
-    private readonly IPEndPoint _serverEndPoint;
-    private readonly IPEndPoint _clientEndPoint = new(IPAddress.Broadcast, DefaultWarcraftPort);
-    private readonly Timer _queryTimer = new(1000);
-
+    private readonly Socket _socket = UdpSocket.CreateForBroadcast();
+    private readonly byte[] _receiveBuffer = new byte[2048];
+    private readonly byte[][] _queries;
+    private readonly HostInfo _hostInfo;
     private readonly int _proxyPort;
+    private readonly IPEndPoint _announceEndPoint;
     private readonly CancellationToken _cancellationToken;
 
-    private readonly Lock _queryLock = new();
-    private bool _querying;
+    private volatile IPEndPoint _hostEndPoint;
+    private Task _loop = Task.CompletedTask;
+    private int _sendFailures;
+    private long _lastReplyTimestamp;
+    private long _unansweredQueryTimestamp;
 
-    private GameInfo _currentGame;
-    private bool _foundGame;
-    private DateTime _lastFoundServer;
-    private long _querySentTimestamp;
-    private bool _disposed;
-    private int _consecutiveSendFailures;
-
+    public GameInfo CurrentGame { get; private set; }
     public int LatencyMs { get; private set; } = -1;
+    public bool IsNetworkAvailable { get; private set; } = true;
 
-    public event EventHandler<GameInfo> GameFound;
-    public event EventHandler GameLost;
-    public event EventHandler Faulted;
-
-    public Browser(IPAddress serverAddress, int proxyPort, HostInfo hostInfo, CancellationToken cancellationToken = default)
+    public IPAddress HostAddress
     {
+        get => _hostEndPoint.Address;
+        set => _hostEndPoint = new IPEndPoint(value, WarcraftPort);
+    }
+
+    /// <summary>Raised once for every lobby the host opens.</summary>
+    public event EventHandler<GameInfo> GameFound;
+
+    /// <summary>Raised for every reply of the host.</summary>
+    public event EventHandler<GameInfo> GameUpdated;
+
+    public event EventHandler GameLost;
+    public event EventHandler NetworkLost;
+    public event EventHandler NetworkRestored;
+
+    /// <param name="cancellationToken">Stops the browser. Must be cancelled before <see cref="Dispose"/>.</param>
+    public Browser(IPAddress hostAddress, int proxyPort, HostInfo hostInfo, IPEndPoint announceEndPoint,
+        CancellationToken cancellationToken)
+    {
+        HostAddress = hostAddress;
         _proxyPort = proxyPort;
+        _hostInfo = hostInfo;
+        _announceEndPoint = announceEndPoint;
         _cancellationToken = cancellationToken;
-        _serverEndPoint = new IPEndPoint(serverAddress, DefaultWarcraftPort);
-
-        _queryTimer.Elapsed += QueryTimer_Elapsed;
-
-        _browsePacket = WarcraftPacketProcessor.GenerateQueryForLanGamesPacket(hostInfo);
+        _queries = hostInfo.Version is { } version
+            ? [WarcraftPacketProcessor.GenerateQueryForLanGamesPacket((uint)version, hostInfo.GameType)]
+            : WarcraftPacketProcessor.GenerateQueriesForAllVersions(hostInfo.GameType);
     }
 
     public void Run()
     {
-        lock (_socketLock)
-        {
-            _browseSocket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
-            _browseSocket.Bind(new IPEndPoint(IPAddress.Any, 0));
-            _browseSocket.EnableBroadcast = true;
-        }
-
-        _queryTimer.Start();
+        _loop = Task.Run(RunLoopAsync, CancellationToken.None);
     }
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-
-        _queryTimer.Stop();
-        _queryTimer.Dispose();
-
-        if (_foundGame && _currentGame != null)
-        {
-            try { SendGameCancelled(_currentGame.GameId); }
-            catch (SocketException) { }
-            catch (ObjectDisposedException) { }
-        }
-
-        lock (_socketLock)
-        {
-            try { _browseSocket?.Close(); } catch (ObjectDisposedException) { }
-            _browseSocket = null;
-        }
+        // The loop has to finish first: it removes the announced game from the local network
+        _loop.Wait(StopTimeout);
+        _socket.Dispose();
     }
 
-    private void SendGameCancelled(uint gameId)
+    private async Task RunLoopAsync()
     {
-        var packet = WarcraftPacketProcessor.GenerateGameCancelledPacket(gameId);
-        lock (_socketLock)
+        while (!_cancellationToken.IsCancellationRequested)
         {
-            _browseSocket?.SendTo(packet, _clientEndPoint);
-        }
-    }
-
-    private void QueryTimer_Elapsed(object sender, ElapsedEventArgs e)
-    {
-        if (_disposed || _cancellationToken.IsCancellationRequested)
-            return;
-
-        var foundGames = CollectResponses();
-        NotifyFoundGames(foundGames);
-
-        lock (_queryLock)
-        {
-            if (_querying) return;
-            _querying = true;
-        }
-
-        try
-        {
-            SendQuery();
+            SendQueries();
             CheckGameLost();
+            await ReceiveRepliesAsync();
+        }
 
-            foundGames = CollectResponses();
-            if (foundGames.Count > 0 && _querySentTimestamp > 0)
-                LatencyMs = (int)Stopwatch.GetElapsedTime(_querySentTimestamp).TotalMilliseconds;
-            NotifyFoundGames(foundGames);
-        }
-        finally
-        {
-            lock (_queryLock)
-            {
-                _querying = false;
-            }
-        }
+        if (CurrentGame != null)
+            CancelAnnouncedGame(CurrentGame);
     }
 
-    private void SendQuery()
+    private void SendQueries()
     {
         try
         {
-            lock (_socketLock)
-            {
-                _browseSocket?.SendTo(_browsePacket, _serverEndPoint);
-            }
-            _consecutiveSendFailures = 0;
-            _querySentTimestamp = Stopwatch.GetTimestamp();
+            foreach (var query in GetQueries())
+                _socket.SendTo(query, _hostEndPoint);
         }
         catch (SocketException)
         {
-            _consecutiveSendFailures++;
-            if (_consecutiveSendFailures >= 5)
+            _sendFailures++;
+            if (_sendFailures == MaxSendFailures)
             {
-                _queryTimer.Stop();
-                Faulted?.Invoke(this, EventArgs.Empty);
+                IsNetworkAvailable = false;
+                NetworkLost?.Invoke(this, EventArgs.Empty);
             }
+
+            return;
         }
-        catch (ObjectDisposedException)
+
+        _unansweredQueryTimestamp = Stopwatch.GetTimestamp();
+        _sendFailures = 0;
+
+        if (!IsNetworkAvailable)
         {
-            _queryTimer.Stop();
-            Faulted?.Invoke(this, EventArgs.Empty);
+            IsNetworkAvailable = true;
+            NetworkRestored?.Invoke(this, EventArgs.Empty);
         }
     }
 
-    /// <summary>
-    /// Reads all pending responses from the socket under lock. Returns parsed games.
-    /// Events are fired OUTSIDE the lock by the caller to prevent deadlocks.
-    /// </summary>
-    private List<GameInfo> CollectResponses()
+    private byte[][] GetQueries()
     {
-        List<GameInfo> games = [];
-        var buffer = new byte[512];
+        // The version is known as soon as the host has replied
+        return CurrentGame != null && _hostInfo.Version == null
+            ? [WarcraftPacketProcessor.GenerateQueryForLanGamesPacket(CurrentGame.Version, _hostInfo.GameType)]
+            : _queries;
+    }
 
-        lock (_socketLock)
+    private async Task ReceiveRepliesAsync()
+    {
+        using var interval = CancellationTokenSource.CreateLinkedTokenSource(_cancellationToken);
+        interval.CancelAfter(QueryInterval);
+
+        try
         {
-            if (_browseSocket == null)
-                return games;
-
-            while (_browseSocket.Poll(0, SelectMode.SelectRead))
+            while (true)
             {
-                int bufferLength;
-                byte[] packet;
                 try
                 {
-                    bufferLength = _browseSocket.Receive(buffer);
-                    packet = buffer[..bufferLength];
+                    var result = await _socket.ReceiveFromAsync(_receiveBuffer, AnyEndPoint, interval.Token);
+                    HandlePacket(_receiveBuffer.AsSpan(0, result.ReceivedBytes));
                 }
                 catch (SocketException)
                 {
-                    // "An existing connection was forcibly closed by the remote host"
-                    break;
+                    await Task.Delay(ReceiveRetryDelay, interval.Token);
                 }
-                catch (ObjectDisposedException)
-                {
-                    break;
-                }
-
-                if (bufferLength == 0)
-                    break;
-
-                var gameInfo = WarcraftPacketProcessor.ParseGameInfoPacket(packet);
-
-                if (gameInfo == null)
-                    continue;
-
-                games.Add(gameInfo);
-                ModifyGameName(packet);
-                ModifyGamePort(packet, _proxyPort);
-
-                // Forward modified packet to LAN and send announce
-                _browseSocket.SendTo(packet, SocketFlags.None, _clientEndPoint);
-
-                var announcePacket = WarcraftPacketProcessor.GenerateGameAnnouncePacket(gameInfo);
-                _browseSocket.SendTo(announcePacket, _clientEndPoint);
             }
         }
-
-        return games;
+        catch (OperationCanceledException)
+        {
+            // Time for the next query, or the browser is stopping
+        }
     }
 
-    private void NotifyFoundGames(List<GameInfo> games)
+    private void HandlePacket(ReadOnlySpan<byte> packet)
     {
-        foreach (var game in games)
+        var game = WarcraftPacketProcessor.ParseGameInfoPacket(packet);
+        if (game == null)
+            return;
+
+        if (_unansweredQueryTimestamp != 0)
         {
-            _currentGame = game;
-            _foundGame = true;
-            _lastFoundServer = DateTime.Now;
+            LatencyMs = (int)Stopwatch.GetElapsedTime(_unansweredQueryTimestamp).TotalMilliseconds;
+            _unansweredQueryTimestamp = 0;
+        }
+
+        var previousGame = CurrentGame;
+        CurrentGame = game;
+        _lastReplyTimestamp = Stopwatch.GetTimestamp();
+
+        if (previousGame?.GameId != game.GameId)
+        {
+            if (previousGame != null)
+                CancelAnnouncedGame(previousGame);
+
             GameFound?.Invoke(this, game);
         }
+
+        GameUpdated?.Invoke(this, game);
+
+        SendToLocalNetwork(WarcraftPacketProcessor.GenerateProxiedGameInfoPacket(packet, _proxyPort));
+        SendToLocalNetwork(WarcraftPacketProcessor.GenerateGameAnnouncePacket(game));
     }
 
     private void CheckGameLost()
     {
-        if (!_foundGame)
+        if (CurrentGame == null || Stopwatch.GetElapsedTime(_lastReplyTimestamp) <= GameLostTimeout)
             return;
 
-        var interval = DateTime.Now - _lastFoundServer;
-        if (interval.TotalSeconds > 3)
+        CancelAnnouncedGame(CurrentGame);
+        CurrentGame = null;
+        LatencyMs = -1;
+        GameLost?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void CancelAnnouncedGame(GameInfo game)
+    {
+        SendToLocalNetwork(WarcraftPacketProcessor.GenerateGameCancelledPacket(game.GameId));
+    }
+
+    private void SendToLocalNetwork(byte[] packet)
+    {
+        try
         {
-            try { SendGameCancelled(_currentGame.GameId); }
-            catch (SocketException) { }
-            catch (ObjectDisposedException) { }
-
-            _foundGame = false;
-            _currentGame = null;
-            LatencyMs = -1;
-            GameLost?.Invoke(this, EventArgs.Empty);
+            _socket.SendTo(packet, _announceEndPoint);
         }
-    }
-
-    // Replace "Local Game" with "Proxy Game"
-    // This will not work properly for other languages
-    private static void ModifyGameName(byte[] response)
-    {
-        if (response.Length < GameNameOffset + ProxyNameBytes.Length)
-            return;
-
-        ProxyNameBytes.CopyTo(response, GameNameOffset);
-    }
-
-    private static void ModifyGamePort(byte[] response, int port)
-    {
-        if (response.Length < 2)
-            return;
-
-        response[^2] = (byte)(port & 0xff);
-        response[^1] = (byte)(port >> 8);
+        catch (SocketException)
+        {
+            // No local network right now, the next reply is announced again in a second
+        }
     }
 }

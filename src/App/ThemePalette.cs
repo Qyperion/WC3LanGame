@@ -28,6 +28,10 @@ internal sealed class ThemePalette
         TrayIconBorder = trayIconBorder;
     }
 
+    // The taskbar has its own theme, so the tray icon uses colors that are visible on both
+    public static Color TraySuccess => Color.LimeGreen;
+    public static Color TrayAttention => Color.FromArgb(255, 180, 0);
+
     public static ThemePalette Current => Application.IsDarkModeEnabled ? Dark : Light;
 
     public Color OverlayTint { get; }
@@ -70,8 +74,8 @@ internal sealed class ThemePalette
         primaryText: Color.FromArgb(30, 30, 30),
         secondaryText: Color.FromArgb(80, 80, 80),
         inactiveStatus: Color.FromArgb(40, 40, 40),
-        statusSuccess: Color.LimeGreen,
-        statusAttention: Color.FromArgb(255, 180, 0),
+        statusSuccess: Color.FromArgb(0, 90, 0),
+        statusAttention: Color.FromArgb(130, 60, 0),
         logSuccess: Color.FromArgb(0, 120, 0),
         logWarning: Color.FromArgb(160, 120, 0),
         logError: Color.FromArgb(200, 30, 30),

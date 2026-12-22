@@ -27,9 +27,4 @@ public static class EnumExtensions
         var attribute = value.GetAttribute<DescriptionAttribute>();
         return attribute == null ? value.ToString() : attribute.Description;
     }
-
-    public static byte Id(this WarcraftVersion value)
-    {
-        return (byte)value;
-    }
 }

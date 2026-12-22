@@ -1,5 +1,7 @@
-﻿using System.Drawing.Drawing2D;
+﻿using System.Diagnostics;
+using System.Drawing.Drawing2D;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Timers;
@@ -16,6 +18,11 @@ namespace WC3LanGame.App;
 
 public partial class MainForm : Form
 {
+    private const string AutoVersionText = "Auto";
+    private const string NoValueText = "-";
+    private static readonly TimeSpan NoGameHintDelay = TimeSpan.FromSeconds(10);
+
+    private readonly SynchronizationContext _uiContext;
     private ProxyService _proxyService;
     private CancellationTokenSource _scanCts;
     private readonly AppSettings _settings;
@@ -25,13 +32,10 @@ public partial class MainForm : Form
 
     private readonly Timer _updateWC3RunningStatusTimer = new(3000);
 
-    // Reconnect state
-    private readonly ReconnectManager _reconnectManager = new();
-    private HostInfo _lastHostInfo;
-
     // Tray icon
     private Icon _originalTrayIcon;
     private Icon _currentStatusIcon;
+    private ConnectionStatus _trayIconStatus = ConnectionStatus.Inactive;
     private ContextMenuStrip _trayContextMenu;
     private ToolStripMenuItem _trayShowHideItem;
     private ToolStripMenuItem _trayConnectItem;
@@ -46,18 +50,37 @@ public partial class MainForm : Form
     {
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         InitializeComponent();
+        _uiContext = SynchronizationContext.Current;
         InitThemeSelector();
+        InitLogContextMenu();
         _log = new LogManager(logRichTextBox, lastLogStatusLabel);
         _hostAddressErrorProvider = new ErrorProvider(components) { BlinkStyle = ErrorBlinkStyle.NeverBlink };
         InitSettingsComponent();
         InitTrayIcon();
         ApplyThemeColors();
-
-        _reconnectManager.ReconnectScheduled += ReconnectManager_ReconnectScheduled;
-        _reconnectManager.ReconnectRequested += ReconnectManager_ReconnectRequested;
     }
 
     private static AppSettings LoadSettingsForStartup() => AppSettings.Load();
+
+    /// <summary>
+    /// Queues an action for the UI thread. Unlike BeginInvoke, it also works while the window handle is being recreated.
+    /// </summary>
+    internal void RunOnUiThread(Action action)
+    {
+        _uiContext.Post(_ =>
+        {
+            if (!IsDisposed)
+                action();
+        }, null);
+    }
+
+    internal void RestoreWindow()
+    {
+        Show();
+        WindowState = FormWindowState.Normal;
+        ShowInTaskbar = true;
+        Activate();
+    }
 
     private void ApplyThemeColors()
     {
@@ -134,6 +157,31 @@ public partial class MainForm : Form
         statusStrip.Items.Insert(insertIndex, _themeToolStripDropDownButton);
     }
 
+    private void InitLogContextMenu()
+    {
+        ContextMenuStrip logContextMenu = new(components);
+        logContextMenu.Items.Add("Copy all", null, (_, _) =>
+        {
+            if (logRichTextBox.TextLength > 0)
+                Clipboard.SetText(logRichTextBox.Text);
+        });
+        logContextMenu.Items.Add("Open log file", null, (_, _) => OpenLogFile());
+
+        logRichTextBox.ContextMenuStrip = logContextMenu;
+    }
+
+    private void OpenLogFile()
+    {
+        try
+        {
+            using var process = Process.Start(new ProcessStartInfo(FileLog.FilePath) { UseShellExecute = true });
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or FileNotFoundException)
+        {
+            _log.Log($"Unable to open {FileLog.FilePath}: {ex.Message}", LogLevel.Warning);
+        }
+    }
+
     private void themeToolStripMenuItem_Click(object sender, EventArgs e)
     {
         if (sender is not ToolStripMenuItem { Tag: ThemeMode themeMode })
@@ -145,7 +193,7 @@ public partial class MainForm : Form
         _settings.ThemeMode = themeMode;
         UpdateThemeSelectorState();
         UpdateSettingsFromControls();
-        _settings.Save();
+        SaveSettings();
         MessageBox.Show(
             this,
             "Theme saved. Restart the app to apply it.",
@@ -184,8 +232,9 @@ public partial class MainForm : Form
     {
         wc3VersionComboBox.Format += (_, e) =>
         {
-            if (e.ListItem is WarcraftVersion v)
-                e.Value = $" {v.Version()}";
+            e.Value = e.ListItem is WarcraftVersion v
+                ? $" {v.Version()}"
+                : $" {e.ListItem}";
         };
 
         gameTypeComboBox.Format += (_, e) =>
@@ -194,22 +243,11 @@ public partial class MainForm : Form
                 e.Value = t.Description();
         };
 
+        wc3VersionComboBox.Items.Add(AutoVersionText);
         foreach (var version in Enum.GetValues<WarcraftVersion>())
             wc3VersionComboBox.Items.Add(version);
 
-        // Restore saved version, fall back to auto-detected from registry
-        if (_settings.Version is { } savedVersion)
-        {
-            wc3VersionComboBox.SelectedItem = savedVersion;
-        }
-        else
-        {
-            TrySelectInstalledVersion(_settings.WarcraftExecutablePath);
-        }
-
-        // If no version selected yet, default to first item
-        if (wc3VersionComboBox.SelectedIndex < 0 && wc3VersionComboBox.Items.Count > 0)
-            wc3VersionComboBox.SelectedIndex = 0;
+        wc3VersionComboBox.SelectedItem = _settings.Version is { } savedVersion ? savedVersion : AutoVersionText;
 
         foreach (var gameType in Enum.GetValues<WarcraftType>())
             gameTypeComboBox.Items.Add(gameType);
@@ -226,7 +264,11 @@ public partial class MainForm : Form
 
         autoReconnectCheckBox.Checked = _settings.AutoReconnect;
 
+        // The list shows games next to the addresses, but the box itself needs only the address
+        hostAddressComboBox.SelectionChangeCommitted += (_, _) =>
+            RunOnUiThread(() => hostAddressComboBox.Text = GetHostAddress());
         hostAddressComboBox.TextChanged += (_, _) => UpdateConnectButtonState();
+        autoReconnectCheckBox.CheckedChanged += (_, _) => StopProxyIfConnectionIsLost();
         UpdateConnectButtonState();
 
         UpdateWC3RunningStatus(null, null);
@@ -267,7 +309,7 @@ public partial class MainForm : Form
         var isVisible = WindowState != FormWindowState.Minimized && Visible;
         _trayShowHideItem.Text = isVisible ? "Hide" : "Show";
 
-        var proxyRunning = _proxyService?.IsRunning == true;
+        var proxyRunning = _proxyService != null;
         _trayConnectItem.Text = proxyRunning ? "Disconnect" : "Connect";
         _trayConnectItem.Enabled = proxyRunning || runProxyButton.Enabled;
 
@@ -278,21 +320,14 @@ public partial class MainForm : Form
     private void TrayMenu_ToggleWindow()
     {
         if (WindowState == FormWindowState.Minimized || !Visible)
-        {
-            Show();
-            WindowState = FormWindowState.Normal;
-            ShowInTaskbar = true;
-            Focus();
-        }
+            RestoreWindow();
         else
-        {
             WindowState = FormWindowState.Minimized;
-        }
     }
 
     private void TrayMenu_ToggleProxy()
     {
-        if (_proxyService?.IsRunning == true)
+        if (_proxyService != null)
             stopProxyButton_Click(this, EventArgs.Empty);
         else
             runProxyButton_Click(this, EventArgs.Empty);
@@ -318,63 +353,56 @@ public partial class MainForm : Form
             ? palette.StatusSuccess
             : palette.InactiveStatus;
 
-        if (!IsHandleCreated)
-        {
-            wc3ProcessRunningStatusLabel.Text = wc3ProcessRunningStatus;
-            wc3ProcessRunningStatusLabel.ForeColor = statusColor;
-            runWC3Button.Visible = !wc3Running;
-            stopWC3Button.Visible = wc3Running;
-            return;
-        }
+        if (sender == null)
+            UpdateControls();
+        else
+            RunOnUiThread(UpdateControls);
 
-        BeginInvoke(() =>
+        void UpdateControls()
         {
             wc3ProcessRunningStatusLabel.Text = wc3ProcessRunningStatus;
             wc3ProcessRunningStatusLabel.ForeColor = statusColor;
             runWC3Button.Visible = !wc3Running;
             stopWC3Button.Visible = wc3Running;
-        });
+        }
     }
 
-    private void runProxyButton_Click(object sender, EventArgs e)
+    private async void runProxyButton_Click(object sender, EventArgs e)
     {
-        if (wc3VersionComboBox.SelectedItem is not WarcraftVersion version)
-            return;
-
         var gameType = (WarcraftType)gameTypeComboBox.SelectedItem;
-        HostInfo hostInfo = new(hostAddressComboBox.Text, version, gameType);
+        HostInfo hostInfo = new(GetHostAddress(), wc3VersionComboBox.SelectedItem as WarcraftVersion?, gameType);
 
-        runProxyButton.Text = "Connecting...";
-        runProxyButton.Enabled = false;
-        runProxyButton.Update();
-
-        RunProxy(hostInfo);
-
-        // If RunProxy failed (button still visible), restore it
-        if (runProxyButton.Visible)
-        {
-            runProxyButton.Text = "Connect";
-            UpdateConnectButtonState();
-        }
+        await RunProxyAsync(hostInfo);
     }
 
     private void MainForm_FormClosing(object sender, FormClosingEventArgs e)
     {
+        if (e.CloseReason == CloseReason.UserClosing && !ConfirmPlayersDisconnect())
+        {
+            e.Cancel = true;
+            return;
+        }
+
         UpdateSettingsFromControls();
-        _settings.Save();
+        SaveSettings();
 
         _scanCts?.Cancel();
         StopProxy();
-        _reconnectManager.Dispose();
         _updateWC3RunningStatusTimer.Stop();
         _updateWC3RunningStatusTimer.Dispose();
         _currentStatusIcon?.Dispose();
         _trayContextMenu?.Dispose();
     }
 
+    private void SaveSettings()
+    {
+        if (!_settings.Save())
+            _log.Log("Unable to save the settings: the file is not writable", LogLevel.Warning);
+    }
+
     private void UpdateSettingsFromControls()
     {
-        _settings.HostAddress = hostAddressComboBox.Text;
+        _settings.HostAddress = GetHostAddress();
         _settings.Version = wc3VersionComboBox.SelectedItem as WarcraftVersion?;
         _settings.GameType = gameTypeComboBox.SelectedItem as WarcraftType?;
         _settings.AutoReconnect = autoReconnectCheckBox.Checked;
@@ -383,10 +411,7 @@ public partial class MainForm : Form
 
     private void notifyIcon_MouseDoubleClick(object sender, MouseEventArgs e)
     {
-        Show();
-        WindowState = FormWindowState.Normal;
-        ShowInTaskbar = true;
-        Focus();
+        RestoreWindow();
     }
 
     private void Notify(string text, ToolTipIcon icon = ToolTipIcon.Info)
@@ -396,7 +421,23 @@ public partial class MainForm : Form
 
     private void stopProxyButton_Click(object sender, EventArgs e)
     {
-        StopProxy();
+        if (ConfirmPlayersDisconnect())
+            StopProxy();
+    }
+
+    /// <returns>true if nobody is playing through the proxy or the user agrees to interrupt the game</returns>
+    private bool ConfirmPlayersDisconnect()
+    {
+        if (_proxyService is not { ConnectionCount: > 0 })
+            return true;
+
+        return MessageBox.Show(
+            this,
+            "Warcraft III is connected through this app. If you continue, the player will drop out of the game.\n\nDisconnect?",
+            "Game in progress",
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Warning,
+            MessageBoxDefaultButton.Button2) == DialogResult.Yes;
     }
 
     private void runWC3Button_Click(object sender, EventArgs e)
@@ -406,18 +447,15 @@ public partial class MainForm : Form
             _settings.WarcraftExecutablePath,
             warcraftType);
 
-        if (string.IsNullOrWhiteSpace(executablePath))
+        if (executablePath == null)
         {
-            executablePath = PromptForWarcraftExecutable();
-            if (string.IsNullOrWhiteSpace(executablePath))
+            if (!ChooseWarcraftExecutable())
             {
                 _log.Log("Warcraft III executable was not selected.", LogLevel.Warning);
                 return;
             }
 
-            _settings.WarcraftExecutablePath = executablePath;
-            _settings.Save();
-            TrySelectInstalledVersion(executablePath);
+            executablePath = _settings.WarcraftExecutablePath;
         }
 
         var message = WarcraftExecutable.RunWC3(executablePath);
@@ -425,11 +463,33 @@ public partial class MainForm : Form
         Notify(message);
     }
 
-    private void stopWC3Button_Click(object sender, EventArgs e)
+    private async void stopWC3Button_Click(object sender, EventArgs e)
     {
-        var result = WarcraftExecutable.StopWC3ProcessRunning(_settings.WarcraftExecutablePath);
-        _log.Log(result);
-        Notify(result);
+        stopWC3Button.Enabled = false;
+        var (isStopped, message) = await WarcraftExecutable.StopWC3Async(_settings.WarcraftExecutablePath);
+        if (IsDisposed)
+            return;
+
+        stopWC3Button.Enabled = true;
+        _log.Log(message, isStopped ? LogLevel.Info : LogLevel.Warning);
+        Notify(message, isStopped ? ToolTipIcon.Info : ToolTipIcon.Warning);
+    }
+
+    private void chooseWC3Button_Click(object sender, EventArgs e)
+    {
+        if (ChooseWarcraftExecutable())
+            _log.Log($"Warcraft III executable: {_settings.WarcraftExecutablePath}");
+    }
+
+    private bool ChooseWarcraftExecutable()
+    {
+        var executablePath = PromptForWarcraftExecutable();
+        if (executablePath == null)
+            return false;
+
+        _settings.WarcraftExecutablePath = executablePath;
+        SaveSettings();
+        return true;
     }
 
     private async void MainForm_Load(object sender, EventArgs e)
@@ -442,43 +502,76 @@ public partial class MainForm : Form
 
     private async Task ScanNetworkAsync()
     {
-        if (_scanCts != null)
-            await _scanCts.CancelAsync();
-        _scanCts = new CancellationTokenSource();
+        using CancellationTokenSource scanCts = new();
+        _scanCts = scanCts;
 
         scanningNetworkLabel.Visible = true;
         scanningNetworkProgressBar.Visible = true;
         scanningNetworkProgressBar.Minimum = 0;
         scanningNetworkProgressBar.Maximum = 1000;
         scanningNetworkProgressBar.Value = 0;
-        rescanButton.Enabled = false;
+        UpdateScanButtonState();
 
         var progress = new Progress<double>(fraction =>
         {
-            scanningNetworkProgressBar.Value = (int)(fraction * 1000);
+            if (!IsDisposed)
+                scanningNetworkProgressBar.Value = (int)(fraction * 1000);
         });
 
         try
         {
-            var ipList = await NetworkScanner.FindAllActiveIpInAllLocalNetworks(
-                progress, _scanCts.Token);
-
-            // Preserve current text, replace dropdown items
-            var currentText = hostAddressComboBox.Text;
-            hostAddressComboBox.Items.Clear();
-            hostAddressComboBox.Items.AddRange(ipList);
-            hostAddressComboBox.Text = currentText;
-
-            _log.Log($"Network scan complete, found {ipList.Length} active hosts");
+            var hosts = await NetworkScanner.FindHostsAsync(progress, scanCts.Token);
+            if (!IsDisposed)
+                ShowScannedHosts(hosts);
         }
-        catch (OperationCanceledException)
+        catch (NetworkInformationException ex)
         {
-            // Scan cancelled — ignore
+            _log.Log($"Unable to scan the network: {ex.Message}", LogLevel.Warning);
         }
+        finally
+        {
+            _scanCts = null;
+        }
+
+        if (IsDisposed)
+            return;
 
         scanningNetworkProgressBar.Visible = false;
         scanningNetworkLabel.Visible = false;
-        rescanButton.Enabled = true;
+        UpdateScanButtonState();
+    }
+
+    private void ShowScannedHosts(IReadOnlyList<DiscoveredHost> hosts)
+    {
+        // Preserve current text, replace dropdown items
+        var currentText = GetHostAddress();
+        var items = hosts.Select(HostListItem.Create).ToArray();
+        hostAddressComboBox.Items.Clear();
+        hostAddressComboBox.Items.AddRange(items);
+
+        var games = hosts.Where(host => host.Game != null).ToList();
+        hostAddressComboBox.Text = currentText.Length == 0 && games.Count == 1
+            ? games[0].Address.ToString()
+            : currentText;
+
+        foreach (var game in games)
+            _log.Log($"Found game at {game.Address}: {game.Game.Name}, {game.Game.MapName}, {game.Game.VersionName}", LogLevel.Success);
+
+        _log.Log($"Network scan complete, found {hosts.Count} active hosts, {games.Count} with a game");
+    }
+
+    private void UpdateScanButtonState()
+    {
+        rescanButton.Enabled = _scanCts == null && _proxyService == null;
+    }
+
+    // The text of a selected list item also contains the game name
+    private string GetHostAddress()
+    {
+        var text = hostAddressComboBox.Text.Trim();
+        var item = hostAddressComboBox.Items.OfType<HostListItem>().FirstOrDefault(item => item.Caption == text);
+
+        return item?.Address ?? text;
     }
 
     private async void rescanButton_Click(object sender, EventArgs e)
@@ -507,32 +600,19 @@ public partial class MainForm : Form
 
     private void UpdateConnectButtonState()
     {
-        var text = hostAddressComboBox.Text.Trim();
-        var valid = !string.IsNullOrWhiteSpace(text) &&
-                    (IPAddress.TryParse(text, out _) ||
-                     Uri.CheckHostName(text) != UriHostNameType.Unknown);
+        var text = GetHostAddress();
+        var valid = IPAddress.TryParse(text, out var address)
+            ? address.AddressFamily == AddressFamily.InterNetwork
+            : Uri.CheckHostName(text) == UriHostNameType.Dns;
 
-        runProxyButton.Enabled = valid;
+        runProxyButton.Enabled = valid && _proxyService == null;
 
         if (string.IsNullOrWhiteSpace(text))
             _hostAddressErrorProvider.SetError(hostAddressComboBox, "");
         else if (!valid)
-            _hostAddressErrorProvider.SetError(hostAddressComboBox, "Enter a valid IP address or hostname");
+            _hostAddressErrorProvider.SetError(hostAddressComboBox, "Enter a valid IPv4 address or hostname");
         else
             _hostAddressErrorProvider.SetError(hostAddressComboBox, "");
-    }
-
-    private void TrySelectInstalledVersion(string executablePath)
-    {
-        var installedVersion = WarcraftExecutable.GetInstalledWC3Version(executablePath);
-        foreach (var version in Enum.GetValues<WarcraftVersion>())
-        {
-            if (version.Version() != installedVersion)
-                continue;
-
-            wc3VersionComboBox.SelectedItem = version;
-            break;
-        }
     }
 
     private string PromptForWarcraftExecutable()
@@ -540,7 +620,7 @@ public partial class MainForm : Form
         using OpenFileDialog dialog = new()
         {
             Title = "Select Warcraft III executable",
-            Filter = "Warcraft III executables|Warcraft III.exe;war3.exe|Executable files (*.exe)|*.exe|All files (*.*)|*.*",
+            Filter = "Warcraft III executables|Warcraft III.exe;Frozen Throne.exe;war3.exe|Executable files (*.exe)|*.exe|All files (*.*)|*.*",
             CheckFileExists = true,
             CheckPathExists = true,
             Multiselect = false,
@@ -558,107 +638,150 @@ public partial class MainForm : Form
 
     #region Logic
 
-    private void UpdateConnectionStatus(string text, Color color)
-    {
-        connectionStatusLabel.Text = text;
-        connectionStatusLabel.ForeColor = color;
+    private enum ConnectionStatus { Inactive, Attention, Success }
 
-        if (_originalTrayIcon != null)
-            UpdateTrayIconStatus(color == ThemePalette.Current.InactiveStatus ? Color.Empty : color);
+    private void UpdateConnectionStatus(string text, ConnectionStatus status)
+    {
+        var palette = ThemePalette.Current;
+        connectionStatusLabel.Text = text;
+        connectionStatusLabel.ForeColor = status switch
+        {
+            ConnectionStatus.Success => palette.StatusSuccess,
+            ConnectionStatus.Attention => palette.StatusAttention,
+            _ => palette.InactiveStatus
+        };
+
+        UpdateTrayIconStatus(status);
     }
 
-    private void UpdateTrayText()
+    /// <summary>
+    /// Shows the current state of the running proxy: status, number of players and tray text.
+    /// </summary>
+    private void UpdateProxyStatus()
     {
-        string text;
-        var count = _proxyService?.ConnectionCount ?? 0;
-        var gameName = _proxyService?.CurrentGame?.Name;
+        var game = _proxyService.CurrentGame;
+        var connectionCount = _proxyService.ConnectionCount;
+        clientCountValueLabel.Text = connectionCount.ToString();
 
-        if (!string.IsNullOrEmpty(gameName))
-            text = $"WC3 Proxy \u2014 {gameName}" + (count > 0 ? $" ({count})" : "");
+        string trayText;
+        if (!_proxyService.IsNetworkAvailable)
+        {
+            UpdateConnectionStatus("\u25CF Network unavailable, retrying...", ConnectionStatus.Attention);
+            trayText = "Network unavailable";
+        }
+        else if (game != null)
+        {
+            var latency = _proxyService.LatencyMs;
+            var latencyText = latency >= 0 ? $" ({latency} ms)" : "";
+            UpdateConnectionStatus($"\u25CF Game found{latencyText}", ConnectionStatus.Success);
+            trayText = game.Name + (connectionCount > 0 ? $" ({connectionCount})" : "");
+        }
+        else if (connectionCount > 0)
+        {
+            // The host closes the lobby when the match starts, the players stay connected
+            UpdateConnectionStatus("\u25CF In game", ConnectionStatus.Success);
+            trayText = $"In game ({connectionCount})";
+        }
         else
-            text = _proxyService?.IsRunning == true ? "WC3 Proxy \u2014 Searching..." : "WC3 Lan Game";
+        {
+            UpdateConnectionStatus("\u25CF Searching for game...", ConnectionStatus.Attention);
+            trayText = "Searching...";
+        }
 
+        SetTrayText($"WC3 Proxy \u2014 {trayText}");
+    }
+
+    private void SetTrayText(string text)
+    {
         // NotifyIcon.Text has a 63 characters limit
         notifyIcon.Text = text.Length > 63 ? text[..63] : text;
     }
 
-    /// <returns>true if proxy started successfully</returns>
-    private bool RunProxy(HostInfo hostInfo)
+    private async Task RunProxyAsync(HostInfo hostInfo)
     {
-        _proxyService = new ProxyService();
+        var proxyService = new ProxyService();
+        SubscribeToProxyEvents(proxyService);
+        _proxyService = proxyService;
+
+        runProxyButton.Text = "Connecting...";
+        SetSettingsEnabled(false);
 
         try
         {
-            _proxyService.Start(hostInfo);
+            await proxyService.StartAsync(hostInfo);
         }
-        catch (SocketException ex)
+        catch (OperationCanceledException)
         {
-            _proxyService.Dispose();
-            _proxyService = null;
-            _log.Log($"Unable to start listener: {ex.Message}", LogLevel.Error);
-            if (!_reconnectManager.IsReconnecting)
-                MessageBox.Show("Unable to start listener\n" + ex.Message);
-            return false;
+            // The user disconnected or closed the window while the host name was being resolved
+            return;
         }
-        catch (InvalidOperationException ex)
+        catch (Exception ex) when (ex is SocketException or InvalidOperationException)
         {
-            _proxyService.Dispose();
+            proxyService.Dispose();
             _proxyService = null;
-            _log.Log($"Error: {ex.Message}", LogLevel.Error);
-            if (!_reconnectManager.IsReconnecting)
-                MessageBox.Show(ex.Message);
-            return false;
+            ResetUIToDisconnected();
+            _log.Log($"Unable to connect: {ex.Message}", LogLevel.Error);
+            MessageBox.Show(this, ex.Message, "Unable to connect", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
         }
 
-        // Subscribe events only after successful start
-        _proxyService.GameFound += ProxyService_GameFound;
-        _proxyService.GameLost += ProxyService_GameLost;
-        _proxyService.Notification += ProxyService_Notification;
-        _proxyService.ConnectionCountChanged += ProxyService_ConnectionCountChanged;
-        _proxyService.Faulted += ProxyService_Faulted;
-
-        _lastHostInfo = hostInfo;
-
-        var description = _proxyService.ServerAddress.ToString() == hostInfo.Hostname
-            ? hostInfo.Hostname
-            : $"{hostInfo.Hostname} ({_proxyService.ServerAddress})";
-
-        hostAddressValueLabel.Text = description;
-        _log.Log($"Proxy started, connecting to {description}", LogLevel.Success);
+        ClearGameInfo();
+        ShowHostAddress(hostInfo.Hostname);
+        _log.Log($"Proxy started, looking for a game at {hostAddressValueLabel.Text}", LogLevel.Success);
 
         runProxyButton.Visible = false;
         stopProxyButton.Visible = true;
         gameInfoTableLayoutPanel.Visible = true;
-        hostAddressComboBox.Enabled = false;
-        wc3VersionComboBox.Enabled = false;
-        gameTypeComboBox.Enabled = false;
-        rescanButton.Enabled = false;
-        UpdateConnectionStatus("\u25CF Searching for game...", ThemePalette.Current.StatusAttention);
-        UpdateTrayText();
-        return true;
+        UpdateProxyStatus();
+
+        _ = ShowNoGameHintAsync(proxyService, hostInfo);
     }
 
-    private void StopProxy(bool userInitiated = true)
+    // The services raise events on background threads, and an event may arrive after the service was stopped
+    private void SubscribeToProxyEvents(ProxyService proxyService)
     {
-        if (userInitiated)
-            _reconnectManager.Stop();
+        proxyService.GameFound += (_, game) => Handle(() => ProxyService_GameFound(game));
+        proxyService.GameUpdated += (_, game) => Handle(() => ProxyService_GameUpdated(game));
+        proxyService.GameLost += (_, _) => Handle(ProxyService_GameLost);
+        proxyService.NetworkLost += (_, _) => Handle(ProxyService_NetworkLost);
+        proxyService.NetworkRestored += (_, _) => Handle(ProxyService_NetworkRestored);
+        proxyService.HostAddressChanged += (_, _) => Handle(ProxyService_HostAddressChanged);
+        proxyService.ConnectionCountChanged += (_, _) => Handle(ProxyService_ConnectionCountChanged);
+        proxyService.ConnectionFailed += (_, message) => Handle(() => ProxyService_ConnectionFailed(message));
+        proxyService.Notification += (_, message) => Handle(() => ProxyService_Notification(message));
 
-        if (_proxyService != null)
+        void Handle(Action action)
         {
-            _proxyService.GameFound -= ProxyService_GameFound;
-            _proxyService.GameLost -= ProxyService_GameLost;
-            _proxyService.Notification -= ProxyService_Notification;
-            _proxyService.ConnectionCountChanged -= ProxyService_ConnectionCountChanged;
-            _proxyService.Faulted -= ProxyService_Faulted;
-            _proxyService.Dispose();
-            _proxyService = null;
+            RunOnUiThread(() =>
+            {
+                if (_proxyService == proxyService)
+                    action();
+            });
         }
+    }
 
-        if (userInitiated)
-        {
-            _log.Log("Proxy stopped");
-            ResetUIToDisconnected();
-        }
+    private async Task ShowNoGameHintAsync(ProxyService proxyService, HostInfo hostInfo)
+    {
+        await Task.Delay(NoGameHintDelay);
+        if (IsDisposed || _proxyService != proxyService || proxyService.CurrentGame != null || proxyService.ConnectionCount > 0)
+            return;
+
+        var versionHint = hostInfo.Version == null
+            ? ""
+            : $", and that it runs version {hostInfo.Version.Value.Version()}: the Auto version finds any";
+        _log.Log($"No game yet. Check that the host has opened a LAN lobby{versionHint}", LogLevel.Warning);
+    }
+
+    private void StopProxy()
+    {
+        if (_proxyService == null)
+            return;
+
+        _proxyService.Dispose();
+        _proxyService = null;
+
+        _log.Log("Proxy stopped");
+        ResetUIToDisconnected();
     }
 
     private void ResetUIToDisconnected()
@@ -667,145 +790,149 @@ public partial class MainForm : Form
         runProxyButton.Visible = true;
         stopProxyButton.Visible = false;
         gameInfoTableLayoutPanel.Visible = false;
-        UpdateConnectionStatus("Not connected", ThemePalette.Current.InactiveStatus);
-        hostAddressComboBox.Enabled = true;
-        wc3VersionComboBox.Enabled = true;
-        gameTypeComboBox.Enabled = true;
-        rescanButton.Enabled = true;
+        UpdateConnectionStatus("Not connected", ConnectionStatus.Inactive);
+        SetTrayText("WC3 Lan Game");
+        SetSettingsEnabled(true);
+    }
+
+    private void SetSettingsEnabled(bool isEnabled)
+    {
+        hostAddressComboBox.Enabled = isEnabled;
+        wc3VersionComboBox.Enabled = isEnabled;
+        gameTypeComboBox.Enabled = isEnabled;
         UpdateConnectButtonState();
-        UpdateTrayText();
+        UpdateScanButtonState();
     }
 
-    private void ProxyService_Faulted(object sender, EventArgs e)
+    private void ShowHostAddress(string hostname)
     {
-        BeginInvoke(() =>
-        {
-            if (_reconnectManager.IsReconnecting) return;
-
-            Notify("Connection lost", ToolTipIcon.Warning);
-
-            if (!autoReconnectCheckBox.Checked)
-            {
-                _log.Log("Proxy connection lost", LogLevel.Error);
-                StopProxy();
-                return;
-            }
-
-            _reconnectManager.Start();
-        });
+        var address = _proxyService.HostAddress.ToString();
+        hostAddressValueLabel.Text = address == hostname ? address : $"{hostname} ({address})";
     }
 
-    private void ReconnectManager_ReconnectScheduled(object sender, ReconnectScheduledEventArgs e)
+    private void ClearGameInfo()
     {
-        BeginInvoke(() =>
-        {
-            _log.Log($"Connection lost. Reconnecting in {e.DelaySeconds}s (attempt {e.Attempt})...", LogLevel.Warning);
-            UpdateConnectionStatus($"\u25CF Reconnecting ({e.Attempt})...", ThemePalette.Current.StatusAttention);
-        });
+        gameNameValueLabel.Text = NoValueText;
+        gamePortValueLabel.Text = NoValueText;
+        gameTypeValueLabel.Text = NoValueText;
+        mapNameValueLabel.Text = NoValueText;
+        mapSizeValueLabel.Text = NoValueText;
+        playersCountValueLabel.Text = NoValueText;
     }
 
-    private void ReconnectManager_ReconnectRequested(object sender, EventArgs e)
+    private void ProxyService_GameFound(GameInfo game)
     {
-        BeginInvoke(AttemptReconnect);
+        _log.Log($"Game found: {game.Name}, {game.MapName}, {game.VersionName}", LogLevel.Success);
+        Notify($"Game found: {game.Name}");
+        WarnIfInstalledVersionDiffers(game);
     }
 
-    private void AttemptReconnect()
+    // Warcraft III shows only the games of its own version
+    private void WarnIfInstalledVersionDiffers(GameInfo game)
     {
-        if (!_reconnectManager.IsReconnecting) return;
-
-        StopProxy(userInitiated: false);
-
-        if (_lastHostInfo == null || !autoReconnectCheckBox.Checked)
-        {
-            _reconnectManager.Stop();
-            _log.Log("Reconnection cancelled", LogLevel.Warning);
-            ResetUIToDisconnected();
+        var installedVersion = WarcraftExecutable.GetInstalledWC3Version(_settings.WarcraftExecutablePath);
+        var isKnownVersion = Enum.GetValues<WarcraftVersion>().Any(version => version.Version() == installedVersion);
+        if (!isKnownVersion || installedVersion == game.VersionName)
             return;
-        }
 
-        _log.Log($"Reconnecting to {_lastHostInfo.Hostname}...", LogLevel.Warning);
-        if (RunProxy(_lastHostInfo))
+        _log.Log($"The host runs Warcraft III {game.VersionName}, but this computer seems to have {installedVersion}. " +
+                 "The game list shows only games of the same version", LogLevel.Warning);
+    }
+
+    private void ProxyService_GameUpdated(GameInfo game)
+    {
+        gamePortValueLabel.Text = game.Port.ToString();
+        gameNameValueLabel.Text = game.Name;
+        gameTypeValueLabel.Text = $"{game.GameType.Description()} {game.VersionName}";
+        mapNameValueLabel.Text = game.MapName;
+        mapSizeValueLabel.Text = $"{game.MapSizeCategory} ({game.MapWidth} x {game.MapHeight})";
+        playersCountValueLabel.Text = $"{game.CurrentPlayersCount} / {game.PlayerSlotsCount} / {game.SlotsCount}";
+        UpdateProxyStatus();
+    }
+
+    private void ProxyService_GameLost()
+    {
+        if (_proxyService.ConnectionCount > 0)
         {
-            _reconnectManager.OnReconnectSucceeded();
-            _log.Log("Reconnected successfully", LogLevel.Success);
-            Notify("Reconnected successfully");
+            _log.Log("The host no longer announces the lobby, the match goes on");
         }
         else
         {
-            _reconnectManager.OnReconnectFailed();
+            _log.Log("The host no longer announces the game");
+            Notify("The host no longer announces the game");
+            ClearGameInfo();
         }
+
+        UpdateProxyStatus();
     }
 
-    private void ProxyService_GameFound(object sender, GameInfo gameInfo)
+    private void ProxyService_NetworkLost()
     {
-        BeginInvoke(() =>
-        {
-            var isNewGame = gameNameValueLabel.Text == "-";
-
-            gamePortValueLabel.Text = gameInfo.Port.ToString();
-            gameNameValueLabel.Text = gameInfo.Name;
-            gameTypeValueLabel.Text = gameInfo.GameType.ToString();
-            mapNameValueLabel.Text = gameInfo.MapName;
-            mapSizeValueLabel.Text = $"{gameInfo.MapSizeCategory} ({gameInfo.MapHeight} x {gameInfo.MapWidth})";
-            playersCountValueLabel.Text = $"{gameInfo.CurrentPlayersCount} / {gameInfo.PlayerSlotsCount} / {gameInfo.SlotsCount}";
-
-            var latency = _proxyService?.LatencyMs ?? -1;
-            var latencyText = latency >= 0 ? $" ({latency}ms)" : "";
-            UpdateConnectionStatus($"\u25CF Game found{latencyText}", ThemePalette.Current.StatusSuccess);
-            UpdateTrayText();
-
-            if (isNewGame)
-                Notify($"Game found: {gameInfo.Name}");
-        });
+        _log.Log("Connection lost: the host's network is not reachable", LogLevel.Warning);
+        Notify("Connection lost", ToolTipIcon.Warning);
+        UpdateProxyStatus();
+        StopProxyIfConnectionIsLost();
     }
 
-    private void ProxyService_GameLost(object sender, EventArgs e)
+    // Without auto-reconnect the proxy stops, but never while somebody is playing through it
+    private void StopProxyIfConnectionIsLost()
     {
-        BeginInvoke(() =>
-        {
-            gameNameValueLabel.Text = "-";
-            gamePortValueLabel.Text = "-";
-            gameTypeValueLabel.Text = "-";
-            mapNameValueLabel.Text = "-";
-            mapSizeValueLabel.Text = "-";
-            playersCountValueLabel.Text = "-";
-            clientCountValueLabel.Text = "-";
-            UpdateConnectionStatus("\u25CF Searching for game...", ThemePalette.Current.StatusAttention);
-            UpdateTrayText();
-        });
+        if (_proxyService is { IsNetworkAvailable: false, ConnectionCount: 0 } && !autoReconnectCheckBox.Checked)
+            StopProxy();
     }
 
-    private void ProxyService_Notification(object sender, string text)
+    private void ProxyService_NetworkRestored()
     {
-        _log.Log(text);
-        BeginInvoke(() => Notify(text));
+        _log.Log("The network is available again", LogLevel.Success);
+        UpdateProxyStatus();
     }
 
-    private void ProxyService_ConnectionCountChanged(object sender, EventArgs e)
+    private void ProxyService_HostAddressChanged()
     {
-        BeginInvoke(() =>
-        {
-            clientCountValueLabel.Text = (_proxyService?.ConnectionCount ?? 0).ToString();
-            UpdateTrayText();
-        });
+        ShowHostAddress(GetHostAddress());
+        _log.Log($"The host has a new address: {hostAddressValueLabel.Text}");
+    }
+
+    private void ProxyService_ConnectionCountChanged()
+    {
+        if (_proxyService is { ConnectionCount: 0, CurrentGame: null })
+            ClearGameInfo();
+
+        UpdateProxyStatus();
+        StopProxyIfConnectionIsLost();
+    }
+
+    private void ProxyService_ConnectionFailed(string message)
+    {
+        _log.Log($"{message} Check the firewall and port forwarding of the host.", LogLevel.Error);
+        Notify("Unable to join: the host does not accept the game connection", ToolTipIcon.Error);
+    }
+
+    private void ProxyService_Notification(string message)
+    {
+        _log.Log(message);
+        Notify(message);
     }
 
     [DllImport("user32.dll", SetLastError = false)]
     private static extern bool DestroyIcon(IntPtr handle);
 
-    private void UpdateTrayIconStatus(Color dotColor)
+    private void UpdateTrayIconStatus(ConnectionStatus status)
     {
-        _currentStatusIcon?.Dispose();
-        _currentStatusIcon = null;
-
-        if (dotColor.IsEmpty || _originalTrayIcon == null)
-        {
-            notifyIcon.Icon = _originalTrayIcon;
+        if (_originalTrayIcon == null || status == _trayIconStatus)
             return;
-        }
 
-        _currentStatusIcon = CreateOverlayIcon(_originalTrayIcon, dotColor);
-        notifyIcon.Icon = _currentStatusIcon;
+        _trayIconStatus = status;
+
+        var previousStatusIcon = _currentStatusIcon;
+        _currentStatusIcon = status switch
+        {
+            ConnectionStatus.Success => CreateOverlayIcon(_originalTrayIcon, ThemePalette.TraySuccess),
+            ConnectionStatus.Attention => CreateOverlayIcon(_originalTrayIcon, ThemePalette.TrayAttention),
+            _ => null
+        };
+        notifyIcon.Icon = _currentStatusIcon ?? _originalTrayIcon;
+        previousStatusIcon?.Dispose();
     }
 
     private static Icon CreateOverlayIcon(Icon baseIcon, Color dotColor)
