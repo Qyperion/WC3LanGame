@@ -3,8 +3,7 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <UseWindowsForms>true</UseWindowsForms>
-    <TargetFramework>net10.0-windows</TargetFramework>
-    <LangVersion>14.0</LangVersion>
+    <TargetFramework>net11.0-windows</TargetFramework>
 
     <ImplicitUsings>enable</ImplicitUsings>
     <PublishSingleFile>true</PublishSingleFile>
