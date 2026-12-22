@@ -1,8 +1,18 @@
 <Solution>
+  <Folder Name="/.github/" />
+  <Folder Name="/.github/workflows/">
+    <File Path=".github/workflows/build-and-release.yml" />
+  </Folder>
   <Folder Name="/docs/">
+    <File Path="docs/DarkTheme.png" />
+    <File Path="docs/LightTheme.png" />
     <File Path="docs/Warcraft III Game Packet Specs.md" />
   </Folder>
-  <Project Path="src/App/App.csproj" />
-  <Project Path="src/Core/Core.csproj" />
-  <Project Path="tests/Core.Tests/Core.Tests.csproj" />
+  <Folder Name="/src/">
+    <Project Path="src/App/App.csproj" />
+    <Project Path="src/Core/Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Core.Tests/Core.Tests.csproj" />
+  </Folder>
 </Solution>
