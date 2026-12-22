@@ -2,27 +2,30 @@ name: Build and Release
 
 on:
   push:
+    branches: [master]
+  pull_request:
 
 permissions:
   contents: read
 
 env:
-  DOTNET_VERSION: 10.0.x
+  DOTNET_VERSION: 11.0.x
   SOLUTION_PATH: WC3LanGame.slnx
   APP_PROJECT: src/App/App.csproj
+  TEST_PROJECT: tests/Core.Tests/Core.Tests.csproj
   RUNTIME_ID: win-x64
 
 jobs:
   build:
-    name: Build
+    name: Build and Test
     runs-on: windows-latest
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
 
@@ -42,6 +45,10 @@ jobs:
           -p:BuildInParallel=false
           -p:UseSharedCompilation=false
 
+      - name: Test
+        shell: pwsh
+        run: dotnet test --project $env:TEST_PROJECT --configuration Release
+
   release:
     name: Release
     needs: build
@@ -52,12 +59,12 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: ${{ env.DOTNET_VERSION }}
 
